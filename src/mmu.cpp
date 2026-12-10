@@ -36,6 +36,59 @@ void MMU::register_process(int pid, std::int64_t size_kb, std::int64_t burst,
     tables_.emplace(pid, std::move(table));
 }
 
+AccessResult MMU::access(int pid, std::int64_t reference_index, std::int64_t tick) {
+    const auto found = tables_.find(pid);
+    if (found == tables_.end()) throw std::invalid_argument("El PID no tiene tabla de paginas.");
+
+    auto& table = found->second;
+    if (reference_index < 0 || std::cmp_greater_equal(reference_index, table.references.size()))
+        throw std::out_of_range("Indice de referencia fuera de rango.");
+
+    const auto page = table.references[static_cast<std::size_t>(reference_index)];
+    auto& entry = table.pages[page];
+    if (entry.present()) {
+        entry.last_access_tick = tick;
+        return {AccessOutcome::Hit, page, entry.frame, std::nullopt};
+    }
+
+    std::size_t resident_count = 0;
+    std::optional<std::size_t> free_frame;
+    std::optional<std::size_t> victim_frame;
+    std::int64_t oldest_tick = 0;
+    for (std::size_t index = 0; index < frames_.size(); ++index) {
+        const auto& occupant = frames_[index].occupant;
+        if (!occupant) {
+            if (!free_frame) free_frame = index;
+        } else if (occupant->pid == pid) {
+            ++resident_count;
+            const auto& resident = table.pages[occupant->page];
+            const auto age = policy_ == ReplacementPolicy::FIFO
+                ? *resident.load_tick : *resident.last_access_tick;
+            // El orden ascendente conserva el marco de menor índice si hay empate.
+            if (!victim_frame || age < oldest_tick) {
+                victim_frame = index;
+                oldest_tick = age;
+            }
+        }
+    }
+
+    auto frame = free_frame;
+    std::optional<std::size_t> victim_page;
+    if (resident_count == max_frames_per_process || !free_frame) {
+        // El enunciado omite la RAM llena bajo la cuota. Se reemplaza localmente
+        // si hay un marco propio. Sin marcos propios, el motor deberá reintentar.
+        if (!victim_frame)
+            return {AccessOutcome::Deferred, page, std::nullopt, std::nullopt};
+        frame = victim_frame;
+        victim_page = frames_[*frame].occupant->page;
+        table.pages[*victim_page] = {};
+    }
+
+    entry = {frame, tick, tick};
+    frames_[*frame].occupant = Frame::Occupant{pid, page};
+    return {AccessOutcome::Fault, page, frame, victim_page};
+}
+
 const PageTable* MMU::page_table(int pid) const {
     const auto found = tables_.find(pid);
     return found == tables_.end() ? nullptr : &found->second;

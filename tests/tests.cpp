@@ -91,6 +91,133 @@ void mmu_registration() {
         require(!frame.occupant, "El registro asigno un marco");
 }
 
+void check_mmu_mappings(const sim::MMU& mmu, int pid) {
+    const auto& pages = mmu.page_table(pid)->pages;
+    std::size_t residents = 0;
+    for (std::size_t page = 0; page < pages.size(); ++page) {
+        const auto& entry = pages[page];
+        if (entry.present()) {
+            const auto& occupant = mmu.frames().at(*entry.frame).occupant;
+            require(occupant && occupant->pid == pid && occupant->page == page,
+                    "Tabla incongruente con la RAM");
+            require(entry.load_tick && entry.last_access_tick, "Pagina residente sin ticks");
+            ++residents;
+        } else {
+            require(!entry.load_tick && !entry.last_access_tick, "Pagina ausente con ticks");
+        }
+    }
+    std::size_t owned = 0;
+    for (const auto& frame : mmu.frames())
+        if (frame.occupant && frame.occupant->pid == pid) ++owned;
+    require(residents == owned && residents <= sim::MMU::max_frames_per_process,
+            "Marcos sin mapear o cuota superada");
+}
+
+void mmu_replacement(sim::ReplacementPolicy initial, sim::ReplacementPolicy final,
+                     std::size_t expected_victim, bool tied_ticks = false) {
+    using sim::AccessOutcome;
+    using sim::ReplacementPolicy;
+    sim::MMU mmu;
+    require(mmu.replacement_policy() == ReplacementPolicy::FIFO, "Politica inicial incorrecta");
+    mmu.set_replacement_policy(initial);
+    mmu.register_process(1, 32, 5, std::array<std::size_t, 5>{0, 1, 2, 0, 3});
+
+    int hits = 0, faults = 0, replacements = 0;
+    for (std::int64_t index = 0; index < 5; ++index) {
+        if (index == 4) mmu.set_replacement_policy(final);
+        const auto result = mmu.access(1, index, tied_ticks ? 0 : index);
+        const auto& entry = mmu.page_table(1)->pages[result.page];
+        hits += result.outcome == AccessOutcome::Hit;
+        faults += result.outcome == AccessOutcome::Fault;
+        replacements += result.victim_page.has_value();
+        if (index < 3) {
+            require(result.outcome == AccessOutcome::Fault && result.page == static_cast<std::size_t>(index) &&
+                    result.frame == result.page && !result.victim_page, "Primer marco FREE incorrecto");
+            const auto tick = tied_ticks ? 0 : index;
+            require(entry.load_tick == tick && entry.last_access_tick == tick, "Ticks de carga incorrectos");
+        } else if (index == 3) {
+            require(result.outcome == AccessOutcome::Hit && result.page == 0 && result.frame == 0 &&
+                    !result.victim_page, "Hit incorrecto");
+            require(entry.load_tick == 0 && entry.last_access_tick == (tied_ticks ? 0 : 3),
+                    "El hit no conservo la carga o actualizo el ultimo acceso");
+        } else {
+            require(result.outcome == AccessOutcome::Fault && result.page == 3 &&
+                    result.victim_page == expected_victim && result.frame == expected_victim,
+                    "Victima o marco reutilizado incorrecto");
+            require(!mmu.page_table(1)->pages[expected_victim].present(), "Victima aun presente");
+            const auto tick = tied_ticks ? 0 : index;
+            require(entry.load_tick == tick && entry.last_access_tick == tick,
+                    "Ticks de reemplazo incorrectos");
+        }
+        check_mmu_mappings(mmu, 1);
+    }
+    require(mmu.replacement_policy() == final, "Cambio de politica incorrecto");
+    require(hits == 1 && faults == 4 && replacements == 1, "Totales de prueba incorrectos");
+    require(!mmu.frames()[3].occupant, "La cuota no se aplico cuando habia marcos libres");
+}
+
+void mmu_saturation(std::int64_t own_frames) {
+    using sim::AccessOutcome;
+    sim::MMU mmu;
+    const std::array<std::size_t, 3> pages{0, 1, 2};
+    mmu.register_process(1, 24, 3, pages);
+    mmu.register_process(2, 24, 3, pages);
+    mmu.register_process(3, 24, 3, pages);
+    mmu.register_process(4, 16, 2, std::array<std::size_t, 2>{0, 1});
+    mmu.register_process(5, 8, 1, std::array<std::size_t, 1>{0});
+
+    std::int64_t tick = 0;
+    for (int pid : {1, 2})
+        for (std::int64_t index = 0; index < 3; ++index) mmu.access(pid, index, tick++);
+    for (std::int64_t index = 0; index < own_frames; ++index) mmu.access(3, index, tick++);
+    for (std::int64_t index = 0; index < 2 - own_frames; ++index) mmu.access(4, index, tick++);
+
+    const auto before = mmu.frames();
+    for (const auto& frame : before) require(frame.occupant.has_value(), "La RAM no se lleno");
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto deferred = mmu.access(5, 0, tick++);
+        require(deferred.outcome == AccessOutcome::Deferred && deferred.page == 0 &&
+                !deferred.frame && !deferred.victim_page, "Acceso sin marcos propios no aplazado");
+    }
+    for (std::size_t index = 0; index < before.size(); ++index) {
+        const auto& occupant = mmu.frames()[index].occupant;
+        require(occupant && occupant->pid == before[index].occupant->pid &&
+                occupant->page == before[index].occupant->page, "El aplazamiento altero la RAM");
+    }
+    require(!mmu.page_table(5)->pages[0].present(), "El aplazamiento cargo una pagina");
+
+    const auto result = mmu.access(3, own_frames, tick);
+    require(result.outcome == AccessOutcome::Fault && result.victim_page == 0 && result.frame == 6,
+            "Reemplazo anticipado incorrecto");
+    for (std::size_t index = 0; index < before.size(); ++index) {
+        const auto& occupant = mmu.frames()[index].occupant;
+        const auto expected = index == 6 ? result.page : before[index].occupant->page;
+        require(occupant && occupant->pid == before[index].occupant->pid &&
+                occupant->page == expected, "El reemplazo no fue local");
+    }
+    for (int pid = 1; pid <= 5; ++pid) check_mmu_mappings(mmu, pid);
+}
+
+void mmu_invalid_access() {
+    sim::MMU mmu;
+    mmu.register_process(1, 8, 1, std::array<std::size_t, 1>{0});
+    for (int pid : {0, -1, 2}) {
+        try {
+            mmu.access(pid, 0, 0);
+            require(false, "PID inexistente aceptado");
+        } catch (const std::invalid_argument&) {}
+    }
+    for (int index : {-1, 1}) {
+        try {
+            mmu.access(1, index, 0);
+            require(false, "Indice invalido aceptado");
+        } catch (const std::out_of_range&) {}
+    }
+    for (const auto& frame : mmu.frames())
+        require(!frame.occupant, "Un acceso invalido modifico la RAM");
+    check_mmu_mappings(mmu, 1);
+}
+
 void rr() {
     sim::Model model;
     require(model.create("P1", 5, 2) == 1, "Primer PID incorrecto");
@@ -344,6 +471,16 @@ int main() {
     try {
         mmu_registration();
         std::cout << "OK: RAM, tablas de paginas y registro MMU\n";
+        using sim::ReplacementPolicy;
+        mmu_replacement(ReplacementPolicy::FIFO, ReplacementPolicy::FIFO, 0);
+        mmu_replacement(ReplacementPolicy::LRU, ReplacementPolicy::LRU, 1);
+        mmu_replacement(ReplacementPolicy::FIFO, ReplacementPolicy::LRU, 1);
+        mmu_replacement(ReplacementPolicy::LRU, ReplacementPolicy::FIFO, 0);
+        mmu_replacement(ReplacementPolicy::LRU, ReplacementPolicy::LRU, 0, true);
+        mmu_saturation(1);
+        mmu_saturation(2);
+        mmu_invalid_access();
+        std::cout << "OK: paginacion, FIFO/LRU, saturacion y accesos invalidos\n";
         rr();
         srtf();
         batch();
