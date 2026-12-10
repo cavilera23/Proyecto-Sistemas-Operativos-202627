@@ -1,7 +1,9 @@
 #include "cli.hpp"
+#include "mmu.hpp"
 
 #include <chrono>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -34,6 +36,59 @@ void invariant(const sim::Model& model) {
     }
     require(running <= 1, "Dos procesos ejecutando a la vez");
     require(consumed == model.busy_ticks(), "Tiempo CPU inconsistente");
+}
+
+void mmu_registration() {
+    sim::MMU mmu;
+    require(sim::MMU::ram_kb == 64 && sim::MMU::page_kb == 8 &&
+            mmu.frames().size() == 8 && sim::MMU::max_frames_per_process == 3,
+            "Geometria de RAM incorrecta");
+    for (const auto& frame : mmu.frames())
+        require(!frame.occupant, "Marco ocupado al iniciar");
+
+    const std::array<std::int64_t, 6> sizes{1, 8, 9, 32, 64, 65};
+    const std::array<std::size_t, 6> page_counts{1, 1, 2, 4, 8, 9};
+    for (std::size_t i = 0; i < sizes.size(); ++i) {
+        const int pid = static_cast<int>(i) + 1;
+        mmu.register_process(pid, sizes[i], 5);
+        const auto* table = mmu.page_table(pid);
+        require(table && table->size_kb == sizes[i] && table->pages.size() == page_counts[i],
+                "Redondeo de paginas incorrecto");
+        require(table->references.size() == 5, "Longitud de referencias incorrecta");
+        for (auto page : table->references)
+            require(page < table->pages.size(), "Referencia fuera de rango");
+        for (const auto& entry : table->pages)
+            require(!entry.present() && !entry.load_tick && !entry.last_access_tick,
+                    "Pagina presente o con ticks al registrar");
+    }
+
+    const std::vector<std::size_t> references{0, 1, 2, 0, 3};
+    mmu.register_process(7, 32, 5, references);
+    require(mmu.page_table(7) && mmu.page_table(7)->references == references,
+            "No se conservo la secuencia controlada");
+
+    const auto rejects = [&](int pid, auto size_kb, auto burst,
+                             std::optional<std::span<const std::size_t>> sequence = std::nullopt) {
+        try {
+            mmu.register_process(pid, size_kb, burst, sequence);
+            require(false, "Registro de memoria invalido aceptado");
+        } catch (const std::invalid_argument&) {
+        } catch (const std::length_error&) {
+        }
+    };
+    rejects(0, 8, 5);
+    rejects(8, 0, 5);
+    rejects(8, 8, -1);
+    rejects(7, 8, 1);
+    rejects(8, 32, 4, references);
+    rejects(8, 24, 5, references);
+    rejects(8, 32, 5, std::span<const std::size_t>{});
+    rejects(8, std::numeric_limits<std::int64_t>::max(), 1);
+    rejects(8, 8, std::numeric_limits<std::int64_t>::max());
+    require(!mmu.page_table(0) && !mmu.page_table(8), "El registro invalido dejo una tabla");
+    require(mmu.page_table(7)->references == references, "El PID duplicado altero la tabla");
+    for (const auto& frame : mmu.frames())
+        require(!frame.occupant, "El registro asigno un marco");
 }
 
 void rr() {
@@ -287,6 +342,8 @@ void concurrency() {
 
 int main() {
     try {
+        mmu_registration();
+        std::cout << "OK: RAM, tablas de paginas y registro MMU\n";
         rr();
         srtf();
         batch();

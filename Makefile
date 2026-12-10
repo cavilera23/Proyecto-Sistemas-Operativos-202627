@@ -2,7 +2,7 @@ CXX := g++
 CPPFLAGS := -Isrc
 CXXFLAGS := -std=c++23 -Wall -Wextra -Wpedantic -Werror -pthread -O2
 LDFLAGS := -pthread
-COMMON := src/model.cpp src/runtime.cpp src/cli.cpp src/gui.cpp
+COMMON := src/model.cpp src/runtime.cpp src/cli.cpp src/gui.cpp src/mmu.cpp
 HEADERS := $(wildcard src/*.hpp)
 
 # GUI=auto habilita Qt Widgets cuando esta instalado; GUI=0 es solo consola
@@ -41,7 +41,7 @@ test: build/simulator build/tests
 	python3 tests/cli_test.py ./build/simulator
 
 sanitize: | build
-	$(CXX) $(CPPFLAGS) -std=c++17 -Wall -Wextra -Wpedantic -pthread -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer tests/tests.cpp $(COMMON) -fPIC $(LDFLAGS) -o build/tests-sanitize
+	$(CXX) $(CPPFLAGS) -std=c++23 -Wall -Wextra -Wpedantic -pthread -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer tests/tests.cpp $(COMMON) -fPIC $(LDFLAGS) -o build/tests-sanitize
 	./build/tests-sanitize
 
 clean:
