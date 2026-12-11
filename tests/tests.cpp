@@ -152,7 +152,8 @@ void mmu_replacement(sim::ReplacementPolicy initial, sim::ReplacementPolicy fina
         check_mmu_mappings(mmu, 1);
     }
     require(mmu.replacement_policy() == final, "Cambio de politica incorrecto");
-    require(hits == 1 && faults == 4 && replacements == 1, "Totales de prueba incorrectos");
+    require(hits == 1 && faults == 4 && hits + faults == 5 &&
+            replacements == 1 && replacements <= faults, "Totales de prueba incorrectos");
     require(!mmu.frames()[3].occupant, "La cuota no se aplico cuando habia marcos libres");
 }
 
@@ -228,6 +229,8 @@ void model_memory() {
     require(model.create("A", 4, 8) == 1 && model.create("B", 3, 8) == 2,
             "El alta invalida consumio un PID");
 
+    const auto& events = model.memory_events();
+    require(events.empty(), "Historial de memoria antes del primer tick");
     const auto& page_a = model.mmu().page_table(1)->pages[0];
     const auto& page_b = model.mmu().page_table(2)->pages[0];
     model.resume();
@@ -236,7 +239,8 @@ void model_memory() {
     require(page_a.frame == 0 && page_a.load_tick == 1 && page_a.last_access_tick == 1 &&
             model.processes().at(1).remaining == 3, "Primer acceso fuera de tick");
     model.pause();
-    require(page_a.last_access_tick == 1 && !page_b.present() && model.clock() == 1,
+    require(page_a.last_access_tick == 1 && !page_b.present() && model.clock() == 1 &&
+            events.size() == 1,
             "La pausa consumio una referencia");
     model.resume();
     model.step();
@@ -262,6 +266,18 @@ void model_memory() {
             "Liberacion final o IDLE incorrectos");
     check_mmu_mappings(model.mmu(), 1);
     check_mmu_mappings(model.mmu(), 2);
+    require(events.size() == 7 && static_cast<sim::Tick>(events.size()) == model.busy_ticks(),
+            "Se perdieron accesos al finalizar o se registro un IDLE");
+    const auto pids = execution(model);
+    for (std::size_t i = 0; i < events.size(); ++i) {
+        const auto& event = events[i];
+        const auto outcome = i == 0 || i == 2 ? sim::AccessOutcome::Fault : sim::AccessOutcome::Hit;
+        const auto policy = i < 3 ? sim::ReplacementPolicy::FIFO : sim::ReplacementPolicy::LRU;
+        require(event.tick == static_cast<sim::Tick>(i + 1) && event.pid == pids[i] &&
+                event.access.page == 0 && event.access.outcome == outcome &&
+                event.access.frame == static_cast<std::size_t>(event.pid - 1) &&
+                !event.access.victim_page && event.policy == policy, "Evento historico incorrecto");
+    }
 }
 
 void model_memory_saturation(sim::Policy policy) {
@@ -483,7 +499,7 @@ void parser() {
         "create X 1 8 2 extra", "create X 2x 8", "create X 1.5 8", "create X 1 8x",
         "create X 9999999999999999999999999999999 8", "create X 1 9999999999999999999",
         "set_repl", "set_repl RR", "set_repl lru", "set_repl FIFO extra",
-        "mem extra", "pagetable", "pagetable 1 extra", "pagetable abc",
+        "pagefaults extra", "mem extra", "pagetable", "pagetable 1 extra", "pagetable abc",
         "pagetable 0", "pagetable -1", "pagetable 2147483648", "pagetable 1",
         "pcb", "pcb abc", "pcb 0", "pcb -1", "pcb 2147483648", "pcb 1", "pcb 1 extra",
         "set_sched", "set_sched FIFO", "set_sched rr", "set_sched RR 0",
@@ -536,7 +552,7 @@ void memory_queries() {
         return out.str();
     };
     runtime.create("Activo", 12, 8, 3);
-    runtime.load({{"Futuro", 1, 3, 20, 9}});
+    runtime.load({{"Futuro", 1, 3, 20, 9}, {"Reemplazos", 12, 3, 21, 512}});
     const auto empty = query("mem");
     for (std::size_t i = 0; i < sim::MMU::frame_count; ++i)
         require(empty.contains("Marco " + std::to_string(i) + " : [FREE]"), "Marco inicial no libre");
@@ -549,7 +565,12 @@ void memory_queries() {
     const auto future = query("pagetable 2");
     require(future.contains("PID: 2") && future.contains("Tamano: 9 KB | Total Paginas: 2") &&
             future.contains("\n0 | - | 0 | - | -\n1 | - | 0 | - | -\n"), "Tabla NEW incorrecta");
-    require(query("help").contains("mem | pagetable <PID>"), "Consultas ausentes en help");
+    require(query("help").contains("mem | pagetable <PID> | pagefaults"), "Consultas ausentes en help");
+    const auto empty_history = query("pagefaults");
+    require(empty_history.contains("Total Referencias: 0\nTotal Hits: 0 (0.00%)\n"
+                                   "Total Faults: 0 (0.00%)\nTotal Reemplazos: 0 (0.00%)") &&
+            !empty_history.contains(" | HIT | ") && !empty_history.contains(" | FAULT ("),
+            "Historial inicial incorrecto");
 
     query("set_repl LRU");
     runtime.set_speed(50);
@@ -568,18 +589,60 @@ void memory_queries() {
             running.contains("1 / 8 (12.50%)"), "Mapa RAM durante la ejecucion incorrecto");
     require(query("pagetable 1").contains("\n0 | 0 | 1 | 1 | "), "Tabla RUNNING incorrecta");
 
+    const auto active_history = query("pagefaults");
+    const auto first = active_history.find("\n1 | 1 | 0 | FAULT (MARCO LIBRE) | 0 | - | LRU\n");
+    const auto second = active_history.find("\n2 | 1 | 0 | HIT | 0 | - | LRU\n");
+    require(second != std::string::npos && first < second, "Traza inicial desordenada o incorrecta");
     query("pause");
     const auto paused = runtime.snapshot();
     const auto table = query("pagetable 1");
     require(paused.processes().at(1).state == sim::State::Paused &&
             table.contains("\n0 | 0 | 1 | 1 | " + std::to_string(paused.clock()) + "\n") &&
             query("mem") == running, "La pausa no conservo el marco y sus metadatos");
+    const auto paused_history = query("pagefaults");
+    query("set_repl FIFO");
+    require(query("pagefaults") == paused_history, "Cambio la politica de los eventos anteriores");
     query("start");
-    wait_for_tick(21);
+    wait_for_tick(34);
     require(runtime.snapshot().processes().at(1).state == sim::State::Terminated &&
             query("pagetable 1") == before, "Tabla TERMINATED incorrecta");
-    query("set_repl FIFO");
     require(query("mem") == empty, "La RAM no quedo completamente libre");
+
+    const auto finished = runtime.snapshot();
+    const auto& references = finished.mmu().page_table(3)->references;
+    const auto& events = finished.memory_events();
+    require(events.size() == 25 && finished.busy_ticks() == 25, "El historial incluyo ticks IDLE");
+    // La MMU se prueba con victimas conocidas en mmu_replacement. Aqui se reproduce
+    // la secuencia real para comprobar que el motor conserva todos sus resultados.
+    sim::MMU expected;
+    expected.register_process(3, 512, 12, references);
+    std::size_t hits = 11, faults = 2, replacements = 0;
+    const auto history = query("pagefaults");
+    for (std::size_t i = 0; i < references.size(); ++i) {
+        const sim::Tick tick = 22 + static_cast<sim::Tick>(i);
+        const auto access = expected.access(3, i, tick);
+        const auto& event = events[13 + i];
+        require(event.tick == tick && event.pid == 3 && event.policy == sim::ReplacementPolicy::FIFO &&
+                event.access.page == access.page && event.access.outcome == access.outcome &&
+                event.access.frame == access.frame && event.access.victim_page == access.victim_page,
+                "El historial perdio el resultado de un acceso");
+        hits += access.outcome == sim::AccessOutcome::Hit;
+        faults += access.outcome == sim::AccessOutcome::Fault;
+        if (access.victim_page) {
+            ++replacements;
+            require(history.contains(std::to_string(tick) + " | 3 | " + std::to_string(access.page) +
+                    " | FAULT (REEMPLAZO) | " + std::to_string(*access.frame) + " | " +
+                    std::to_string(*access.victim_page) + " | FIFO\n"), "Reemplazo ausente de la traza");
+        }
+    }
+    auto has_metric = [&](const char* label, std::size_t total) {
+        return history.contains(label + std::to_string(total) + " (" +
+                                std::to_string(4 * total) + ".00%)\n");
+    };
+    require(hits + faults == events.size() && replacements <= faults &&
+            history.contains("Total Referencias: 25\n") && has_metric("Total Hits: ", hits) &&
+            has_metric("Total Faults: ", faults) && has_metric("Total Reemplazos: ", replacements),
+            "Totales o porcentajes de memoria incorrectos");
 }
 
 void concurrency() {
@@ -602,7 +665,9 @@ void concurrency() {
     const auto frozen = runtime.snapshot();
     std::this_thread::sleep_for(milliseconds(120));
     const auto still_paused = runtime.snapshot();
-    require(still_paused.clock() == frozen.clock(), "pause no congelo el reloj");
+    require(still_paused.clock() == frozen.clock() &&
+            still_paused.memory_events().size() == frozen.memory_events().size(),
+            "pause no congelo el reloj y el historial de accesos");
     for (const auto& [pid, pcb] : frozen.processes()) {
         const auto& before = frozen.mmu().page_table(pid)->pages[0];
         const auto& after = still_paused.mmu().page_table(pid)->pages[0];
