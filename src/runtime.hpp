@@ -20,9 +20,10 @@ public:
     void launch();
     void shutdown();
     void join();
-    int create(const std::string& name, Tick burst, int priority);
+    int create(const std::string& name, Tick burst, std::int64_t size_kb, int priority = 3);
     std::size_t load(const std::vector<WorkloadEntry>& entries);
     void set_policy(Policy policy, Tick quantum);
+    void set_replacement_policy(ReplacementPolicy policy);
     void set_speed(int milliseconds);
     void start();
     void pause();

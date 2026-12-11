@@ -1,0 +1,3 @@
+Job_Alpha,6,1,0,40
+Job_Beta,4,2,1,24
+Job_Gamma,5,1,2,32

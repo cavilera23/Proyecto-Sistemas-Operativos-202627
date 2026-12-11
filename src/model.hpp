@@ -1,5 +1,7 @@
 #pragma once
 
+#include "mmu.hpp"
+
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -31,6 +33,7 @@ struct WorkloadEntry {
     Tick burst;
     int priority;
     Tick arrival;
+    std::int64_t size_kb;
 };
 
 struct Segment {
@@ -41,9 +44,10 @@ struct Segment {
 
 class Model {
 public:
-    int create(const std::string& name, Tick burst, int priority = 3);
+    int create(const std::string& name, Tick burst, std::int64_t size_kb, int priority = 3);
     std::size_t load(const std::vector<WorkloadEntry>& entries);
     void set_policy(Policy policy, Tick quantum = 2);
+    void set_replacement_policy(ReplacementPolicy policy) { mmu_.set_replacement_policy(policy); }
     void pause();
     void resume();
     void step();
@@ -52,11 +56,13 @@ public:
     Tick busy_ticks() const { return busy_; }
     Policy policy() const { return policy_; }
     Tick quantum() const { return quantum_; }
+    const MMU& mmu() const { return mmu_; }
     const std::map<int, PCB>& processes() const { return processes_; }
     const std::vector<Segment>& history() const { return history_; }
 
 private:
     std::map<int, PCB> processes_;
+    MMU mmu_;
     std::deque<int> ready_;
     std::optional<int> current_;
     std::vector<Segment> history_;

@@ -45,13 +45,13 @@ std::vector<WorkloadEntry> read_workload(const std::string& path) {
         line = trim(line);
         if (line.empty() || line.front() == '#') continue;
         try {
-            std::array<std::string, 4> fields;
+            std::array<std::string, 5> fields;
             std::size_t begin = 0;
             for (std::size_t i = 0; i < fields.size(); ++i) {
                 const auto comma = line.find(',', begin);
-                if ((i < 3 && comma == std::string::npos) ||
-                    (i == 3 && comma != std::string::npos))
-                    throw std::invalid_argument("Se requieren cuatro campos CSV.");
+                if ((i + 1 < fields.size() && comma == std::string::npos) ||
+                    (i + 1 == fields.size() && comma != std::string::npos))
+                    throw std::invalid_argument("Se requieren cinco campos CSV.");
                 fields[i] = trim(line.substr(begin, comma == std::string::npos ? comma : comma - begin));
                 begin = comma == std::string::npos ? line.size() : comma + 1;
             }
@@ -59,7 +59,7 @@ std::vector<WorkloadEntry> read_workload(const std::string& path) {
                 throw std::invalid_argument("El nombre debe ser una cadena sin espacios.");
             entries.push_back({fields[0], number(fields[1], 1, INT64_MAX),
                                static_cast<int>(number(fields[2], 1, 5)),
-                               number(fields[3], 0, INT64_MAX)});
+                               number(fields[3], 0, INT64_MAX), number(fields[4], 1, INT64_MAX)});
         } catch (const std::exception& ex) {
             throw std::invalid_argument("Archivo " + path + ", linea " +
                                         std::to_string(row) + ": " + ex.what());
@@ -71,10 +71,11 @@ std::vector<WorkloadEntry> read_workload(const std::string& path) {
 }
 
 void help(std::ostream& out) {
-    out << "create <nombre> <burst> [prioridad]  (prioridad 1-5; defecto 3)\n"
-        << "load <archivo>  (CSV: nombre, burst, prioridad, llegada absoluta)\n"
+    out << "create <nombre> <burst> <tam_kb> [prioridad]  (prioridad 1-5; defecto 3)\n"
+        << "load <archivo>  (CSV: nombre, burst, prioridad, llegada absoluta, tam_kb)\n"
         << "ps | pcb <PID>\n"
         << "set_sched RR [quantum] | set_sched SRTF  (quantum por defecto 2)\n"
+        << "set_repl FIFO | set_repl LRU  (por defecto FIFO)\n"
         << "set_speed <ms_por_tick>  (50-5000; defecto 1000)\n"
         << "start | pause | gantt | stats | gui | help | exit\n";
 }
@@ -164,10 +165,11 @@ bool execute_command(const std::string& line, Runtime& runtime, std::ostream& ou
         const auto& command = args.front();
         constexpr Tick max_tick = INT64_MAX;
         if (command == "create") {
-            count(args, 3, 4, "create <nombre> <burst> [prioridad]");
+            count(args, 4, 5, "create <nombre> <burst> <tam_kb> [prioridad]");
             const Tick burst = number(args[2], 1, max_tick);
-            const int priority = args.size() == 4 ? static_cast<int>(number(args[3], 1, 5)) : 3;
-            const int pid = runtime.create(args[1], burst, priority);
+            const auto size_kb = number(args[3], 1, INT64_MAX);
+            const int priority = args.size() == 5 ? static_cast<int>(number(args[4], 1, 5)) : 3;
+            const int pid = runtime.create(args[1], burst, size_kb, priority);
             out << "Proceso creado. PID: " << pid << '\n';
         } else if (command == "pcb") {
             count(args, 2, 2, "pcb <PID>");
@@ -187,6 +189,12 @@ bool execute_command(const std::string& line, Runtime& runtime, std::ostream& ou
             out << "Planificador: " << args[1];
             if (args[1] == "RR") out << "; quantum: " << quantum;
             out << '\n';
+        } else if (command == "set_repl") {
+            count(args, 2, 2, "set_repl FIFO | set_repl LRU");
+            if (args[1] != "FIFO" && args[1] != "LRU")
+                throw std::invalid_argument("[ERROR DE PARAMETRO]: Algoritmos validos: FIFO, LRU.");
+            runtime.set_replacement_policy(args[1] == "FIFO" ? ReplacementPolicy::FIFO : ReplacementPolicy::LRU);
+            out << "Reemplazo: " << args[1] << '\n';
         } else if (command == "set_speed") {
             count(args, 2, 2, "set_speed <ms_por_tick>");
             runtime.set_speed(static_cast<int>(number(args[1], 50, 5000)));

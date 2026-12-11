@@ -9,7 +9,7 @@ for finish in ("exit\n", ""):
     process = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True, env=environment)
     try:
-        process.stdin.write("gui extra\ncreate A 10\nset_speed 50\ngui\nstart\n")
+        process.stdin.write("gui extra\ncreate A 10 8\nset_speed 50\ngui\nstart\n")
         process.stdin.flush()
         time.sleep(0.25)  # Keep stdin open while Qt initializes and processes events.
         assert process.poll() is None, "GUI termino la CLI prematuramente"
@@ -25,7 +25,7 @@ for finish in ("exit\n", ""):
 
 environment = {k: v for k, v in os.environ.items()
                if k not in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM")}
-result = subprocess.run([binary], input="gui\ncreate Sigue 1\nexit\n", env=environment,
+result = subprocess.run([binary], input="gui\ncreate Sigue 1 8\nexit\n", env=environment,
                         text=True, capture_output=True, timeout=3)
 assert result.returncode == 0 and "[ERROR" in result.stdout and "PID: 1" in result.stdout, result
 print("OK: gui desde CLI, solicitudes repetidas, exit, EOF y ausencia de sesion grafica")
@@ -34,11 +34,11 @@ environment = dict(os.environ, QT_QPA_PLATFORM="simulator_invalid_platform")
 process = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, text=True, env=environment)
 try:
-    process.stdin.write("gui\ncreate A 20\nset_speed 50\nstart\n")
+    process.stdin.write("gui\ncreate A 20 8\nset_speed 50\nstart\n")
     process.stdin.flush()
     time.sleep(0.4)
     assert process.poll() is None, "Fallo de Qt termino la consola"
-    output, errors = process.communicate("pause\ncreate Sigue 1\nps\nexit\n", timeout=5)
+    output, errors = process.communicate("pause\ncreate Sigue 1 8\nps\nexit\n", timeout=5)
     assert process.returncode == 0, (output, errors)
     assert "PID: 2" in output and "Sigue" in output, output
     assert "[ERROR GUI]" in errors, errors

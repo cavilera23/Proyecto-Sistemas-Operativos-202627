@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
         sim::Runtime runtime;
         runtime.launch();
         runtime.set_policy(sim::Policy::SRTF, 2);
-        runtime.load({{"Job_A", 4, 2, 0}, {"Job_B", 2, 1, 1}, {"Job_C", 1, 3, 3}});
+        runtime.load({{"Job_A", 4, 2, 0, 8}, {"Job_B", 2, 1, 1, 8}, {"Job_C", 1, 3, 3, 8}});
         runtime.set_speed(50);
         auto window = sim::create_gui_window(runtime);
         window->show();
@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
         require(summary->text() == frozen, "Pausa no congelo el monitor");
         window->close();
         require(!window->isVisible(), "Ventana no cerro");
-        runtime.create("Nuevo_desde_CLI", 2, 3);
+        runtime.create("Nuevo_desde_CLI", 2, 8, 3);
         window->show();
         wait_events(150);
         require(window->isVisible() && table->rowCount() == 4, "Reapertura no actualizo la tabla");

@@ -54,6 +54,8 @@ public:
     void register_process(int pid, std::int64_t size_kb, std::int64_t burst,
                           std::optional<std::span<const std::size_t>> references = std::nullopt);
     AccessResult access(int pid, std::int64_t reference_index, std::int64_t tick);
+    bool can_access(int pid) const;
+    void release_frames(int pid);
     ReplacementPolicy replacement_policy() const { return policy_; }
     void set_replacement_policy(ReplacementPolicy policy) { policy_ = policy; }
     const std::array<Frame, frame_count>& frames() const { return frames_; }

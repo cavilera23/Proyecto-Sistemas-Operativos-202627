@@ -89,6 +89,22 @@ AccessResult MMU::access(int pid, std::int64_t reference_index, std::int64_t tic
     return {AccessOutcome::Fault, page, frame, victim_page};
 }
 
+bool MMU::can_access(int pid) const {
+    return std::ranges::any_of(frames_, [pid](const Frame& frame) {
+        return !frame.occupant || frame.occupant->pid == pid;
+    });
+}
+
+void MMU::release_frames(int pid) {
+    auto& table = tables_.at(pid);
+    for (auto& frame : frames_) {
+        if (frame.occupant && frame.occupant->pid == pid) {
+            table.pages[frame.occupant->page] = {};
+            frame.occupant.reset();
+        }
+    }
+}
+
 const PageTable* MMU::page_table(int pid) const {
     const auto found = tables_.find(pid);
     return found == tables_.end() ? nullptr : &found->second;

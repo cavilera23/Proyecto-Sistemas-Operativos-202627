@@ -218,11 +218,92 @@ void mmu_invalid_access() {
     check_mmu_mappings(mmu, 1);
 }
 
+void model_memory() {
+    sim::Model model;
+    try {
+        model.create("Invalido", 5, 0);
+        require(false, "Alta sin memoria valida aceptada");
+    } catch (const std::invalid_argument&) {}
+    require(model.processes().empty() && !model.mmu().page_table(1), "Alta parcial");
+    require(model.create("A", 4, 8) == 1 && model.create("B", 3, 8) == 2,
+            "El alta invalida consumio un PID");
+
+    const auto& page_a = model.mmu().page_table(1)->pages[0];
+    const auto& page_b = model.mmu().page_table(2)->pages[0];
+    model.resume();
+    require(!page_a.present() && !page_b.present(), "El despacho cargo una pagina");
+    model.step();
+    require(page_a.frame == 0 && page_a.load_tick == 1 && page_a.last_access_tick == 1 &&
+            model.processes().at(1).remaining == 3, "Primer acceso fuera de tick");
+    model.pause();
+    require(page_a.last_access_tick == 1 && !page_b.present() && model.clock() == 1,
+            "La pausa consumio una referencia");
+    model.resume();
+    model.step();
+    require(model.processes().at(1).state == sim::State::Ready && page_a.frame == 0 &&
+            page_a.last_access_tick == 2 && !page_b.present(), "RR perdio marcos o adelanto un acceso");
+    model.step();
+    require(page_a.frame == 0 && page_a.last_access_tick == 2 && page_b.last_access_tick == 3,
+            "Acceso en tick ajeno");
+
+    model.set_replacement_policy(sim::ReplacementPolicy::LRU);
+    require(page_a.frame == 0 && page_b.frame == 1 && page_a.load_tick == 1,
+            "El cambio de reemplazo reinicio la memoria");
+
+    for (int tick = 0; tick < 3; ++tick) model.step();
+    require(model.processes().at(1).state == sim::State::Terminated &&
+            !page_a.present() && !model.mmu().frames()[0].occupant && page_b.present(),
+            "TERMINATED no libero todos y solo sus marcos");
+    require(model.mmu().page_table(1)->references.size() == 4, "Se perdio la tabla finalizada");
+    model.step();
+    model.step(); // IDLE
+    require(model.clock() == 8 && model.busy_ticks() == 7 && !page_b.present() &&
+            !model.mmu().frames()[1].occupant && model.history().back().pid == 0,
+            "Liberacion final o IDLE incorrectos");
+    check_mmu_mappings(model.mmu(), 1);
+    check_mmu_mappings(model.mmu(), 2);
+}
+
+void model_memory_saturation(sim::Policy policy) {
+    sim::Model model;
+    model.set_policy(policy, 1);
+    for (int i = 0; i < 8; ++i) {
+        // Bajo SRTF, cada llegada desapropia a la anterior y conserva sus marcos.
+        model.create("Residente", policy == sim::Policy::RR ? 2 : 20 - 2 * i, 8);
+        if (policy == sim::Policy::SRTF) model.step();
+    }
+    const int waiting_pid = model.create("Aplazado", 1, 8);
+    if (policy == sim::Policy::RR)
+        for (int i = 0; i < 8; ++i) model.step();
+    for (const auto& frame : model.mmu().frames())
+        require(frame.occupant.has_value(), "No se alcanzo saturacion en el motor");
+    const auto& waiting = model.processes().at(waiting_pid);
+    const auto& page = model.mmu().page_table(waiting_pid)->pages[0];
+    const sim::Tick expected_start = policy == sim::Policy::RR ? 9 : 13;
+    model.resume();
+    require(waiting.state == sim::State::Ready, "El despacho eligio un PID sin acceso");
+    while (model.clock() < expected_start) {
+        model.step();
+        require(waiting.remaining == 1 && !waiting.first_run && !page.present() &&
+                waiting.waiting == model.clock() - waiting.arrival,
+                "El aplazamiento consumio rafaga, referencia o espera");
+        require(model.busy_ticks() == model.clock(), "La saturacion genero IDLE con PID elegibles");
+        invariant(model);
+    }
+    require(waiting.state == sim::State::Running, "No se redespacho al liberar un marco");
+    model.step();
+    require(waiting.first_run == expected_start && waiting.completion == expected_start + 1 &&
+            waiting.waiting == expected_start - waiting.arrival &&
+            model.history().back().pid == waiting_pid && !page.present(),
+            "Reanudacion, tiempo de respuesta o liberacion incorrectos");
+    invariant(model);
+}
+
 void rr() {
     sim::Model model;
-    require(model.create("P1", 5, 2) == 1, "Primer PID incorrecto");
-    require(model.create("P2", 3, 1) == 2, "Segundo PID incorrecto");
-    model.create("P3", 2, 3);
+    require(model.create("P1", 5, 8, 2) == 1, "Primer PID incorrecto");
+    require(model.create("P2", 3, 8, 1) == 2, "Segundo PID incorrecto");
+    model.create("P3", 2, 8, 3);
     for (int i = 0; i < 10; ++i) { model.step(); invariant(model); }
     require(execution(model) == std::vector<int>({1,1,2,2,3,3,1,1,2,1}), "Gantt RR incorrecto");
     const auto& processes = model.processes();
@@ -237,16 +318,16 @@ void rr() {
             "IDLE incorrecto");
 
     sim::Model boundary;
-    boundary.create("Antes", 1);
-    boundary.create("Exacto", 2);
-    boundary.create("Despues", 3);
+    boundary.create("Antes", 1, 8);
+    boundary.create("Exacto", 2, 8);
+    boundary.create("Despues", 3, 8);
     for (int i = 0; i < 6; ++i) { boundary.step(); invariant(boundary); }
     require(execution(boundary) == std::vector<int>({1,2,2,3,3,3}), "Limites del quantum incorrectos");
 
     sim::Model unit;
     unit.set_policy(sim::Policy::RR, 1);
-    unit.create("A", 2);
-    unit.create("B", 2);
+    unit.create("A", 2, 8);
+    unit.create("B", 2, 8);
     for (int i = 0; i < 4; ++i) unit.step();
     require(execution(unit) == std::vector<int>({1,2,1,2}), "Quantum 1 incorrecto");
 }
@@ -254,12 +335,12 @@ void rr() {
 void srtf() {
     sim::Model model;
     model.set_policy(sim::Policy::SRTF);
-    model.create("Job_A", 4, 2);
+    model.create("Job_A", 4, 8, 2);
     model.step();
-    model.create("Job_B", 2, 1);
+    model.create("Job_B", 2, 8, 1);
     model.step();
     model.step();
-    model.create("Job_C", 1, 3);
+    model.create("Job_C", 1, 8, 3);
     for (int i = 0; i < 4; ++i) { model.step(); invariant(model); }
     require(execution(model) == std::vector<int>({1,2,2,3,1,1,1}), "Traza SRTF incorrecta");
     require(model.processes().at(1).waiting == 3 && model.processes().at(2).waiting == 0 &&
@@ -267,11 +348,11 @@ void srtf() {
 
     sim::Model tie;
     tie.set_policy(sim::Policy::SRTF);
-    tie.create("Largo", 6);
+    tie.create("Largo", 6, 8);
     tie.step();
-    tie.create("Corto", 2, 5);
+    tie.create("Corto", 2, 8, 5);
     tie.step();
-    tie.create("Igual", 1, 1);
+    tie.create("Igual", 1, 8, 1);
     tie.step();
     require(tie.processes().at(2).completion == 3, "Un empate desapropio al actual");
     tie.step();
@@ -279,8 +360,8 @@ void srtf() {
 
     sim::Model ready_tie;
     ready_tie.set_policy(sim::Policy::SRTF);
-    ready_tie.create("Primero", 2, 5);
-    ready_tie.create("Segundo", 2, 1);
+    ready_tie.create("Primero", 2, 8, 5);
+    ready_tie.create("Segundo", 2, 8, 1);
     ready_tie.step();
     require(ready_tie.processes().at(1).first_run == 0, "Desempate PID no determinista");
 }
@@ -288,38 +369,43 @@ void srtf() {
 void batch() {
     sim::Model model;
     model.set_policy(sim::Policy::SRTF);
-    model.load({{"Job_A", 4, 2, 0}, {"Job_B", 2, 1, 1}, {"Job_C", 1, 3, 3}});
+    model.load({{"Job_A", 4, 2, 0, 8}, {"Job_B", 2, 1, 1, 8}, {"Job_C", 1, 3, 3, 8}});
     require(model.processes().at(2).state == sim::State::New, "Llegada futura no es NEW");
+    const auto* future_table = model.mmu().page_table(2);
+    require(future_table && future_table->references.size() == 2, "NEW no tiene su tabla");
+    check_mmu_mappings(model.mmu(), 2);
+    require(!future_table->pages[0].present(), "NEW ocupa RAM");
     for (int i = 0; i < 7; ++i) { model.step(); invariant(model); }
     require(execution(model) == std::vector<int>({1,2,2,3,1,1,1}), "Batch SRTF incorrecto");
     require(model.processes().at(1).waiting == 3, "Espera batch incorrecta");
     try {
-        model.load({{"Valido", 1, 3, 7}, {"Pasado", 1, 3, 6}});
+        model.load({{"Valido", 1, 3, 7, 8}, {"Pasado", 1, 3, 6, 8}});
         require(false, "Se acepto llegada pasada");
     } catch (const std::invalid_argument&) {}
-    require(model.processes().size() == 3 && model.create("Siguiente", 1) == 4,
-            "Carga fallida altero procesos o PID");
+    require(model.processes().size() == 3 && !model.mmu().page_table(4) &&
+            !model.mmu().page_table(5) && model.create("Siguiente", 1, 8) == 4,
+            "Carga fallida altero procesos, tablas o PID");
     sim::Model idle;
-    idle.load({{"Futuro", 1, 3, 3}});
+    idle.load({{"Futuro", 1, 3, 3, 8}});
     for (int i = 0; i < 4; ++i) { idle.step(); invariant(idle); }
     require(execution(idle) == std::vector<int>({0,0,0,1}), "No se respeto llegada con IDLE");
     require(idle.processes().at(1).waiting == 0 && idle.processes().at(1).first_run == 3,
             "NEW acumulo espera o respuesta");
     sim::Model rr_arrival;
-    rr_arrival.load({{"A", 4, 3, 0}, {"B", 1, 3, 2}});
+    rr_arrival.load({{"A", 4, 3, 0, 8}, {"B", 1, 3, 2, 8}});
     for (int i = 0; i < 5; ++i) rr_arrival.step();
     require(execution(rr_arrival) == std::vector<int>({1,1,2,1,1}),
             "Llegada en limite de quantum incorrecta");
     sim::Model unordered;
-    unordered.load({{"Tarde", 1, 3, 4}, {"Temprano", 1, 3, 1}});
+    unordered.load({{"Tarde", 1, 3, 4, 8}, {"Temprano", 1, 3, 1, 8}});
     for (int i = 0; i < 5; ++i) unordered.step();
     require(execution(unordered) == std::vector<int>({0,2,0,0,1}), "Archivo desordenado incorrecto");
 }
 
 void switching() {
     sim::Model model;
-    model.create("A", 5);
-    model.create("B", 2);
+    model.create("A", 5, 8);
+    model.create("B", 2, 8);
     model.step();
     model.pause();
     require(model.processes().at(1).state == sim::State::Paused, "PAUSED no representado");
@@ -335,8 +421,8 @@ void switching() {
 
 void boundary_states() {
     sim::Model rr;
-    rr.create("A", 4);
-    rr.create("B", 1);
+    rr.create("A", 4, 8);
+    rr.create("B", 1, 8);
     rr.resume();
     require(rr.processes().at(1).state == sim::State::Running && rr.clock() == 0,
             "start no despacho en t=0");
@@ -354,7 +440,7 @@ void boundary_states() {
 
     sim::Model srtf;
     srtf.set_policy(sim::Policy::SRTF);
-    srtf.load({{"A", 4, 2, 0}, {"B", 2, 1, 1}, {"C", 1, 3, 3}});
+    srtf.load({{"A", 4, 2, 0, 8}, {"B", 2, 1, 1, 8}, {"C", 1, 3, 3, 8}});
     srtf.resume();
     srtf.step();
     require(srtf.clock() == 1 && srtf.processes().at(1).state == sim::State::Ready &&
@@ -368,19 +454,19 @@ void boundary_states() {
     invariant(srtf);
 
     sim::Model idle;
-    idle.load({{"Futuro", 1, 3, 2}});
+    idle.load({{"Futuro", 1, 3, 2, 8}});
     idle.step(); idle.step();
     require(idle.processes().at(1).state == sim::State::Running && idle.busy_ticks() == 0,
             "No despacho al salir de IDLE");
 
     sim::Runtime runtime;
-    runtime.create("A", 8, 3);
+    runtime.create("A", 8, 8, 3);
     runtime.start();
     runtime.set_policy(sim::Policy::SRTF, 2);
-    runtime.create("B", 3, 3);
+    runtime.create("B", 3, 8, 3);
     require(runtime.snapshot().processes().at(2).state == sim::State::Running,
             "create activo no actualizo el despacho");
-    runtime.load({{"C", 1, 3, 0}});
+    runtime.load({{"C", 1, 3, 0, 8}});
     require(runtime.snapshot().processes().at(3).state == sim::State::Running,
             "load activo no actualizo el despacho");
     runtime.pause();
@@ -392,9 +478,11 @@ void boundary_states() {
 void parser() {
     sim::Runtime runtime;
     const std::vector<std::string> invalid = {
-        "create", "create X", "create X 0", "create X -1", "create X 1 0",
-        "create X 1 6", "create X 1 2 extra", "create X 2x", "create X 1.5",
-        "create X 9999999999999999999999999999999", "create X 1 9999999999999999999",
+        "create", "create X", "create X 1", "create X 0 8", "create X -1 8",
+        "create X 1 0", "create X 1 -8", "create X 1 8 0", "create X 1 8 6",
+        "create X 1 8 2 extra", "create X 2x 8", "create X 1.5 8", "create X 1 8x",
+        "create X 9999999999999999999999999999999 8", "create X 1 9999999999999999999",
+        "set_repl", "set_repl RR", "set_repl lru", "set_repl FIFO extra",
         "pcb", "pcb abc", "pcb 0", "pcb -1", "pcb 2147483648", "pcb 1", "pcb 1 extra",
         "set_sched", "set_sched FIFO", "set_sched rr", "set_sched RR 0",
         "set_sched RR -1", "set_sched SRTF 2", "set_sched RR 2 extra",
@@ -406,11 +494,28 @@ void parser() {
         std::ostringstream out;
         require(sim::execute_command(command, runtime, out), "Entrada invalida termino CLI");
         require(out.str().find("[ERROR") != std::string::npos, "Entrada invalida aceptada");
-        require(runtime.snapshot().processes().empty(), "Entrada invalida creo procesos");
+        const auto snapshot = runtime.snapshot();
+        require(snapshot.processes().empty() && !snapshot.mmu().page_table(1),
+                "Entrada invalida dejo un registro");
+        require(snapshot.mmu().replacement_policy() == sim::ReplacementPolicy::FIFO,
+                "Entrada invalida cambio el reemplazo");
     }
     std::ostringstream out;
-    sim::execute_command("create P1 5", runtime, out);
-    require(runtime.snapshot().processes().at(1).priority == 3, "Prioridad por defecto incorrecta");
+    sim::execute_command("create P1 5 32", runtime, out);
+    sim::execute_command("create P2 2 9 5", runtime, out);
+    const auto created = runtime.snapshot();
+    require(created.processes().at(1).priority == 3 && created.processes().at(2).priority == 5,
+            "Prioridad por defecto o explicita incorrecta");
+    require(created.mmu().page_table(1)->pages.size() == 4 &&
+            created.mmu().page_table(2)->pages.size() == 2, "El parser no registro el tamano");
+    runtime.start();
+    sim::execute_command("set_repl LRU", runtime, out);
+    require(runtime.snapshot().mmu().replacement_policy() == sim::ReplacementPolicy::LRU,
+            "No se activo LRU durante la ejecucion");
+    sim::execute_command("set_repl FIFO", runtime, out);
+    require(runtime.snapshot().mmu().replacement_policy() == sim::ReplacementPolicy::FIFO,
+            "No se reactivo FIFO");
+    runtime.pause();
     sim::execute_command("set_sched RR", runtime, out);
     require(runtime.snapshot().quantum() == 2, "Quantum por defecto incorrecto");
     for (const auto& command : {"ps", "pcb 1", "gantt", "stats", "help", "load archivo.txt"})
@@ -425,21 +530,28 @@ void concurrency() {
     sim::Runtime runtime;
     runtime.launch();
     runtime.set_speed(50);
-    runtime.create("Inicial", 50, 3);
+    runtime.create("Inicial", 50, 8, 3);
     runtime.start();
     const auto deadline = steady_clock::now() + seconds(3);
     while (runtime.snapshot().clock() < 2 && steady_clock::now() < deadline)
         std::this_thread::sleep_for(milliseconds(5));
     require(runtime.snapshot().clock() >= 2, "Motor no avanzo");
     for (int i = 0; i < 100; ++i) {
-        runtime.create("Concurrente", 1, 3);
+        runtime.create("Concurrente", 1, 8, 3);
         runtime.set_policy(i % 2 ? sim::Policy::RR : sim::Policy::SRTF, 2);
         invariant(runtime.snapshot());
     }
     runtime.pause();
     const auto frozen = runtime.snapshot();
     std::this_thread::sleep_for(milliseconds(120));
-    require(runtime.snapshot().clock() == frozen.clock(), "pause no congelo el reloj");
+    const auto still_paused = runtime.snapshot();
+    require(still_paused.clock() == frozen.clock(), "pause no congelo el reloj");
+    for (const auto& [pid, pcb] : frozen.processes()) {
+        const auto& before = frozen.mmu().page_table(pid)->pages[0];
+        const auto& after = still_paused.mmu().page_table(pid)->pages[0];
+        require(before.frame == after.frame && before.load_tick == after.load_tick &&
+                before.last_access_tick == after.last_access_tick, "pause altero la memoria");
+    }
     runtime.start();
     runtime.start();
     const auto resume_deadline = steady_clock::now() + seconds(2);
@@ -481,6 +593,10 @@ int main() {
         mmu_saturation(2);
         mmu_invalid_access();
         std::cout << "OK: paginacion, FIFO/LRU, saturacion y accesos invalidos\n";
+        model_memory();
+        model_memory_saturation(sim::Policy::RR);
+        model_memory_saturation(sim::Policy::SRTF);
+        std::cout << "OK: memoria por tick, liberacion y aplazamiento RR/SRTF\n";
         rr();
         srtf();
         batch();

@@ -18,7 +18,7 @@ const char* state_name(State state) {
     return "UNKNOWN";
 }
 
-int Model::create(const std::string& name, Tick burst, int priority) {
+int Model::create(const std::string& name, Tick burst, std::int64_t size_kb, int priority) {
     if (name.empty() || std::any_of(name.begin(), name.end(), [](unsigned char c) {
             return std::isspace(c);
         })) throw std::invalid_argument("El nombre debe ser una cadena sin espacios.");
@@ -36,6 +36,13 @@ int Model::create(const std::string& name, Tick burst, int priority) {
         processes_.erase(pid);
         throw;
     }
+    try {
+        mmu_.register_process(pid, size_kb, burst);
+    } catch (...) {
+        ready_.pop_back();
+        processes_.erase(pid);
+        throw;
+    }
     processes_.at(pid).state = State::Ready;
     ++next_pid_;
     return pid;
@@ -46,7 +53,7 @@ std::size_t Model::load(const std::vector<WorkloadEntry>& entries) {
     for (const auto& entry : entries) {
         if (entry.arrival < clock_)
             throw std::invalid_argument("La llegada no puede ser anterior al reloj actual.");
-        const int pid = staged.create(entry.name, entry.burst, entry.priority);
+        const int pid = staged.create(entry.name, entry.burst, entry.size_kb, entry.priority);
         auto& pcb = staged.processes_.at(pid);
         pcb.arrival = entry.arrival;
         if (entry.arrival > clock_) {
@@ -91,10 +98,19 @@ bool Model::shorter(int lhs, int rhs) const {
 }
 
 void Model::dispatch() {
-    if (policy_ == Policy::SRTF && !ready_.empty()) {
-        auto best = std::min_element(ready_.begin(), ready_.end(),
-                                    [this](int a, int b) { return shorter(a, b); });
-        if (!current_ || processes_.at(*best).remaining < processes_.at(*current_).remaining) {
+    if (!current_ || policy_ == Policy::SRTF) {
+        auto best = ready_.end();
+        for (auto candidate = ready_.begin(); candidate != ready_.end(); ++candidate) {
+            // Los procesos aplazados conservan su posición en READY.
+            if (!mmu_.can_access(*candidate)) continue;
+            if (policy_ == Policy::RR) {
+                best = candidate;
+                break;
+            }
+            if (best == ready_.end() || shorter(*candidate, *best)) best = candidate;
+        }
+        if (best != ready_.end() &&
+            (!current_ || processes_.at(*best).remaining < processes_.at(*current_).remaining)) {
             const int selected = *best;
             ready_.erase(best);
             if (current_) {
@@ -104,11 +120,6 @@ void Model::dispatch() {
             current_ = selected;
             slice_ = 0;
         }
-    }
-    if (!current_ && !ready_.empty()) {
-        current_ = ready_.front();
-        ready_.pop_front();
-        slice_ = 0;
     }
     if (current_) processes_.at(*current_).state = State::Running;
 }
@@ -122,6 +133,11 @@ void Model::step() {
     for (int pid : ready_) ++processes_.at(pid).waiting;
     if (current_) {
         auto& pcb = processes_.at(*current_);
+        // El acceso del intervalo [clock_, clock_ + 1) se muestra como tick clock_ + 1.
+        const auto access = mmu_.access(pcb.pid, pcb.burst - pcb.remaining, clock_ + 1);
+        // El despacho ya comprobó la elegibilidad bajo el mismo mutex.
+        if (access.outcome == AccessOutcome::Deferred)
+            throw std::logic_error("El proceso despachado no tiene acceso a RAM.");
         if (!pcb.first_run) pcb.first_run = clock_;
         --pcb.remaining;
         ++busy_;
@@ -138,6 +154,7 @@ void Model::step() {
         if (pcb.remaining == 0) {
             pcb.state = State::Terminated;
             pcb.completion = clock_;
+            mmu_.release_frames(pcb.pid);
             current_.reset();
             slice_ = 0;
         } else if (policy_ == Policy::RR && slice_ >= quantum_) {

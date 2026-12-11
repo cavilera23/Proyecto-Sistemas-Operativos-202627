@@ -63,9 +63,9 @@ void Runtime::join() {
     }
 }
 
-int Runtime::create(const std::string& name, Tick burst, int priority) {
+int Runtime::create(const std::string& name, Tick burst, std::int64_t size_kb, int priority) {
     Lock lock(mutex_);
-    const int pid = model_.create(name, burst, priority);
+    const int pid = model_.create(name, burst, size_kb, priority);
     if (active_) model_.resume();
     return pid;
 }
@@ -81,6 +81,11 @@ void Runtime::set_policy(Policy policy, Tick quantum) {
     Lock lock(mutex_);
     model_.set_policy(policy, quantum);
     if (active_) model_.resume();
+}
+
+void Runtime::set_replacement_policy(ReplacementPolicy policy) {
+    Lock lock(mutex_);
+    model_.set_replacement_policy(policy);
 }
 
 void Runtime::set_speed(int milliseconds) {
