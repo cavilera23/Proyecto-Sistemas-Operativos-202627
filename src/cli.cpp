@@ -74,6 +74,7 @@ void help(std::ostream& out) {
     out << "create <nombre> <burst> <tam_kb> [prioridad]  (prioridad 1-5; defecto 3)\n"
         << "load <archivo>  (CSV: nombre, burst, prioridad, llegada absoluta, tam_kb)\n"
         << "ps | pcb <PID>\n"
+        << "mem | pagetable <PID>\n"
         << "set_sched RR [quantum] | set_sched SRTF  (quantum por defecto 2)\n"
         << "set_repl FIFO | set_repl LRU  (por defecto FIFO)\n"
         << "set_speed <ms_por_tick>  (50-5000; defecto 1000)\n"
@@ -108,6 +109,59 @@ void show_pcb(const PCB& pcb, std::ostream& out) {
     if (pcb.first_run) out << *pcb.first_run - pcb.arrival << " ticks\n";
     else out << "N/A (Sin ejecutar)\n";
     out << "==================================================\n";
+}
+
+void show_memory(const MMU& mmu, std::ostream& out) {
+    out << "==================================================\n"
+        << "MAPA DE MEMORIA PRINCIPAL (" << MMU::ram_kb << " KB / "
+        << MMU::frame_count << " marcos de " << MMU::page_kb << " KB)\n"
+        << "Politica de Reemplazo: "
+        << (mmu.replacement_policy() == ReplacementPolicy::FIFO ? "FIFO" : "LRU")
+        << " | Conjunto Residente: " << MMU::max_frames_per_process << " marcos por proceso\n"
+        << "==================================================\n";
+    const auto& frames = mmu.frames();
+    std::size_t occupied = 0;
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+        out << "Marco " << i << " : [";
+        if (const auto& occupant = frames[i].occupant) {
+            ++occupied;
+            out << "PID " << occupant->pid << " - Pag " << occupant->page;
+        } else {
+            out << "FREE";
+        }
+        out << "]\n";
+    }
+    const auto flags = out.flags();
+    const auto precision = out.precision();
+    out << "==================================================\n"
+        << "Marcos Ocupados: " << occupied << " / " << frames.size() << " ("
+        << std::fixed << std::setprecision(2) << 100.0 * occupied / frames.size() << "%)\n";
+    out.flags(flags);
+    out.precision(precision);
+}
+
+void show_pagetable(int pid, const PageTable& table, std::ostream& out) {
+    out << "==================================================\n"
+        << "TABLA DE PAGINAS - PID: " << pid << '\n'
+        << "Tamano: " << table.size_kb << " KB | Total Paginas: " << table.pages.size() << '\n'
+        << "Secuencia Generada (" << table.references.size() << " ticks): [";
+    for (std::size_t i = 0; i < table.references.size(); ++i) {
+        if (i != 0) out << ", ";
+        out << table.references[i];
+    }
+    out << "]\n"
+        << "==================================================\n"
+        << "Pag. Logica | Marco Fisico | P | Tick Carga | Tick Ultimo Acceso\n"
+        << "--------------------------------------------------------------\n";
+    for (std::size_t i = 0; i < table.pages.size(); ++i) {
+        const auto& page = table.pages[i];
+        out << i << " | ";
+        if (page.present())
+            out << *page.frame << " | 1 | " << *page.load_tick << " | " << *page.last_access_tick;
+        else
+            out << "- | 0 | - | -";
+        out << '\n';
+    }
 }
 
 void show_gantt(const Model& model, std::ostream& out) {
@@ -179,6 +233,14 @@ bool execute_command(const std::string& line, Runtime& runtime, std::ostream& ou
             if (found == model.processes().end())
                 throw std::invalid_argument("[ERROR DE PARAMETRO]: El PID no existe.");
             show_pcb(found->second, out);
+        } else if (command == "pagetable") {
+            count(args, 2, 2, "pagetable <PID>");
+            const int pid = static_cast<int>(number(args[1], 1, INT32_MAX));
+            const auto model = runtime.snapshot();
+            const auto* table = model.mmu().page_table(pid);
+            if (!table)
+                throw std::invalid_argument("[ERROR DE PARAMETRO]: El PID no existe.");
+            show_pagetable(pid, *table, out);
         } else if (command == "set_sched") {
             count(args, 2, 3, "set_sched RR [quantum] | set_sched SRTF");
             if (args[1] != "RR" && args[1] != "SRTF")
@@ -204,12 +266,13 @@ bool execute_command(const std::string& line, Runtime& runtime, std::ostream& ou
             const auto entries = read_workload(args[1]);
             const auto loaded = runtime.load(entries);
             out << "Procesos cargados: " << loaded << '\n';
-        } else if (command == "ps" || command == "gantt" || command == "stats" ||
+        } else if (command == "ps" || command == "gantt" || command == "stats" || command == "mem" ||
                    command == "start" || command == "pause" || command == "gui" || command == "help" || command == "exit") {
             count(args, 1, 1, command.c_str());
             if (command == "ps") show_processes(runtime.snapshot(), out);
             else if (command == "gantt") show_gantt(runtime.snapshot(), out);
             else if (command == "stats") show_stats(runtime.snapshot(), out);
+            else if (command == "mem") show_memory(runtime.snapshot().mmu(), out);
             else if (command == "start") { runtime.start(); out << "Simulacion iniciada.\n"; }
             else if (command == "pause") { runtime.pause(); out << "Simulacion pausada.\n"; }
             else if (command == "gui") { request_gui(); out << "Apertura del monitor grafico solicitada.\n"; }

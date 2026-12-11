@@ -483,6 +483,8 @@ void parser() {
         "create X 1 8 2 extra", "create X 2x 8", "create X 1.5 8", "create X 1 8x",
         "create X 9999999999999999999999999999999 8", "create X 1 9999999999999999999",
         "set_repl", "set_repl RR", "set_repl lru", "set_repl FIFO extra",
+        "mem extra", "pagetable", "pagetable 1 extra", "pagetable abc",
+        "pagetable 0", "pagetable -1", "pagetable 2147483648", "pagetable 1",
         "pcb", "pcb abc", "pcb 0", "pcb -1", "pcb 2147483648", "pcb 1", "pcb 1 extra",
         "set_sched", "set_sched FIFO", "set_sched rr", "set_sched RR 0",
         "set_sched RR -1", "set_sched SRTF 2", "set_sched RR 2 extra",
@@ -523,6 +525,61 @@ void parser() {
     require(out.str().find("N/A") != std::string::npos, "Metricas prematuras fabricadas");
     require(out.str().find("[ERROR") != std::string::npos, "Archivo inexistente aceptado");
     require(!sim::execute_command("exit", runtime, out), "exit no termino CLI");
+}
+
+void memory_queries() {
+    using namespace std::chrono;
+    sim::Runtime runtime;
+    auto query = [&](const char* command) {
+        std::ostringstream out;
+        require(sim::execute_command(command, runtime, out), "Consulta de memoria termino CLI");
+        return out.str();
+    };
+    runtime.create("Activo", 12, 8, 3);
+    runtime.load({{"Futuro", 1, 3, 20, 9}});
+    const auto empty = query("mem");
+    for (std::size_t i = 0; i < sim::MMU::frame_count; ++i)
+        require(empty.contains("Marco " + std::to_string(i) + " : [FREE]"), "Marco inicial no libre");
+    require(empty.contains("FIFO | Conjunto Residente: 3 marcos por proceso") &&
+            empty.contains("0 / 8 (0.00%)"), "Politica, cuota u ocupacion inicial incorrecta");
+    const auto before = query("pagetable 1");
+    require(before.contains("PID: 1") && before.contains("Tamano: 8 KB | Total Paginas: 1") &&
+            before.contains("[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]") &&
+            before.contains("\n0 | - | 0 | - | -\n"), "Tabla READY incorrecta");
+    const auto future = query("pagetable 2");
+    require(future.contains("PID: 2") && future.contains("Tamano: 9 KB | Total Paginas: 2") &&
+            future.contains("\n0 | - | 0 | - | -\n1 | - | 0 | - | -\n"), "Tabla NEW incorrecta");
+    require(query("help").contains("mem | pagetable <PID>"), "Consultas ausentes en help");
+
+    query("set_repl LRU");
+    runtime.set_speed(50);
+    runtime.launch();
+    auto wait_for_tick = [&](sim::Tick tick) {
+        const auto deadline = steady_clock::now() + seconds(3);
+        while (runtime.snapshot().clock() < tick && steady_clock::now() < deadline)
+            std::this_thread::sleep_for(milliseconds(5));
+        require(runtime.snapshot().clock() >= tick, "Motor no avanzo para consultar memoria");
+    };
+    query("start");
+    wait_for_tick(2);
+    const auto running = query("mem");
+    require(running.contains("Politica de Reemplazo: LRU") &&
+            running.contains("Marco 0 : [PID 1 - Pag 0]") &&
+            running.contains("1 / 8 (12.50%)"), "Mapa RAM durante la ejecucion incorrecto");
+    require(query("pagetable 1").contains("\n0 | 0 | 1 | 1 | "), "Tabla RUNNING incorrecta");
+
+    query("pause");
+    const auto paused = runtime.snapshot();
+    const auto table = query("pagetable 1");
+    require(paused.processes().at(1).state == sim::State::Paused &&
+            table.contains("\n0 | 0 | 1 | 1 | " + std::to_string(paused.clock()) + "\n") &&
+            query("mem") == running, "La pausa no conservo el marco y sus metadatos");
+    query("start");
+    wait_for_tick(21);
+    require(runtime.snapshot().processes().at(1).state == sim::State::Terminated &&
+            query("pagetable 1") == before, "Tabla TERMINATED incorrecta");
+    query("set_repl FIFO");
+    require(query("mem") == empty, "La RAM no quedo completamente libre");
 }
 
 void concurrency() {
@@ -603,6 +660,8 @@ int main() {
         switching();
         boundary_states();
         parser();
+        memory_queries();
+        std::cout << "OK: consultas CLI de memoria antes, durante y despues de ejecutar\n";
         concurrency();
         std::cout << "OK: RR, SRTF, batch, PCB, cambios, CLI y concurrencia\n";
     } catch (const std::exception& ex) {
