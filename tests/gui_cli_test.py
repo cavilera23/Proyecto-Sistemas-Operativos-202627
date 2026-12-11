@@ -9,15 +9,18 @@ for finish in ("exit\n", ""):
     process = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True, env=environment)
     try:
-        process.stdin.write("gui extra\ncreate A 10 8\nset_speed 50\ngui\nstart\n")
+        process.stdin.write("gui extra\ncreate A 40 8\nmem\nset_speed 50\ngui\nstart\n")
         process.stdin.flush()
         time.sleep(0.25)  # Keep stdin open while Qt initializes and processes events.
         assert process.poll() is None, "GUI termino la CLI prematuramente"
-        output, errors = process.communicate("gui\npause\nps\n" + finish, timeout=5)
+        output, errors = process.communicate("pause\nset_repl LRU\ngui\nmem\npagetable 1\nps\n" + finish, timeout=5)
         assert process.returncode == 0, (output, errors)
         assert output.count("Apertura del monitor grafico solicitada.") == 2, output
         assert output.count("[ERROR") == 1 and "ERROR GUI" not in errors, (output, errors)
         assert "BURST RESTANTE" in output, output
+        assert "Politica de Reemplazo: FIFO" in output and "0 / 8 (0.00%)" in output, output
+        assert "Politica de Reemplazo: LRU" in output and "1 / 8 (12.50%)" in output, output
+        assert "Marco 0 : [PID 1 - Pag 0]" in output, output
     finally:
         if process.poll() is None:
             process.kill()

@@ -5,9 +5,17 @@
 
 namespace sim {
 struct MonitorSnapshot {
-    Model model;
-    bool active;
-    int milliseconds;
+    static constexpr std::size_t replacement_limit = 8;
+
+    Tick clock = 0, busy_ticks = 0, quantum = 2;
+    Policy policy = Policy::RR;
+    std::map<int, PCB> processes;
+    std::vector<Segment> history;
+    bool active = false;
+    int milliseconds = 1000;
+    std::array<Frame, MMU::frame_count> frames{};
+    ReplacementPolicy replacement_policy = ReplacementPolicy::FIFO;
+    std::vector<MemoryEvent> replacements;
 };
 
 class Runtime {

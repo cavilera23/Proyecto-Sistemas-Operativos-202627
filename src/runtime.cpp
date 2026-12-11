@@ -122,7 +122,17 @@ Model Runtime::snapshot() const {
 
 MonitorSnapshot Runtime::monitor_snapshot() const {
     Lock lock(mutex_);
-    return {model_, active_, speed_};
+    const auto& mmu = model_.mmu();
+    MonitorSnapshot snapshot{model_.clock(), model_.busy_ticks(), model_.quantum(),
+        model_.policy(), model_.processes(), model_.history(), active_, speed_,
+        mmu.frames(), mmu.replacement_policy(), {}};
+    const auto& events = model_.memory_events();
+    for (auto event = events.rbegin(); event != events.rend() &&
+         snapshot.replacements.size() < MonitorSnapshot::replacement_limit; ++event) {
+        if (event->access.victim_page) snapshot.replacements.push_back(*event);
+    }
+    std::ranges::reverse(snapshot.replacements);
+    return snapshot;
 }
 
 std::string Runtime::error() const {

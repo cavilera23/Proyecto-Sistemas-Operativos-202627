@@ -34,81 +34,88 @@ namespace sim {
 namespace {
 std::atomic<bool> requested{false};
 
-struct ViewModel {
-    Tick clock_value = 0, busy_value = 0, quantum_value = 2;
-    Policy policy_value = Policy::RR;
-    std::map<int, PCB> pcbs;
-    std::vector<Segment> segments;
-    Tick clock() const { return clock_value; }
-    Tick busy_ticks() const { return busy_value; }
-    Tick quantum() const { return quantum_value; }
-    Policy policy() const { return policy_value; }
-    const std::map<int, PCB>& processes() const { return pcbs; }
-    const std::vector<Segment>& history() const { return segments; }
-};
-struct View {
-    ViewModel model;
-    bool active = false;
-    int milliseconds = 1000;
-};
-
-View make_view(const MonitorSnapshot& snapshot) {
-    return {{snapshot.model.clock(), snapshot.model.busy_ticks(), snapshot.model.quantum(),
-             snapshot.model.policy(), snapshot.model.processes(), snapshot.model.history()},
-            snapshot.active, snapshot.milliseconds};
-}
-
-QByteArray encode(const View& view, bool show) {
+QByteArray encode(const MonitorSnapshot& view, bool show) {
     QByteArray payload;
     QDataStream out(&payload, QIODevice::WriteOnly);
     out << show << view.active << qint32(view.milliseconds)
-        << qint64(view.model.clock()) << qint64(view.model.busy_ticks())
-        << qint64(view.model.quantum()) << qint32(view.model.policy())
-        << quint32(view.model.pcbs.size());
-    for (const auto& [pid, pcb] : view.model.pcbs) {
+        << qint64(view.clock) << qint64(view.busy_ticks)
+        << qint64(view.quantum) << qint32(view.policy)
+        << quint32(view.processes.size());
+    for (const auto& [pid, pcb] : view.processes) {
         out << qint32(pid) << QString::fromStdString(pcb.name) << qint32(pcb.priority)
             << qint64(pcb.burst) << qint64(pcb.remaining) << qint64(pcb.arrival)
             << qint64(pcb.waiting) << qint64(pcb.first_run.value_or(-1))
             << qint64(pcb.completion.value_or(-1)) << qint32(pcb.state);
     }
-    out << quint32(view.model.segments.size());
-    for (const auto& segment : view.model.segments)
+    out << quint32(view.history.size());
+    for (const auto& segment : view.history)
         out << qint64(segment.begin) << qint64(segment.end) << qint32(segment.pid);
+    out << qint32(view.replacement_policy);
+    for (const auto& frame : view.frames) {
+        out << qint32(frame.occupant ? frame.occupant->pid : 0);
+        if (frame.occupant) out << quint64(frame.occupant->page);
+    }
+    out << quint32(view.replacements.size());
+    for (const auto& event : view.replacements)
+        out << qint64(event.tick) << qint32(event.pid) << quint64(*event.access.victim_page)
+            << quint64(event.access.page) << quint64(*event.access.frame) << qint32(event.policy);
     QByteArray frame;
     QDataStream header(&frame, QIODevice::WriteOnly);
     header << payload;
     return frame;
 }
 
-bool decode(const QByteArray& payload, View& view, bool& show) {
+bool decode(const QByteArray& payload, MonitorSnapshot& view, bool& show) {
     QDataStream in(payload);
     qint32 speed, policy;
     qint64 clock, busy, quantum;
     quint32 count;
     in >> show >> view.active >> speed >> clock >> busy >> quantum >> policy >> count;
     view.milliseconds = speed;
-    view.model.clock_value = clock;
-    view.model.busy_value = busy;
-    view.model.quantum_value = quantum;
-    view.model.policy_value = static_cast<Policy>(policy);
-    view.model.pcbs.clear();
+    view.clock = clock;
+    view.busy_ticks = busy;
+    view.quantum = quantum;
+    view.policy = static_cast<Policy>(policy);
+    view.processes.clear();
     for (quint32 i = 0; i < count && in.status() == QDataStream::Ok; ++i) {
         qint32 pid, priority, state;
         qint64 burst, remaining, arrival, waiting, first, completion;
         QString name;
         in >> pid >> name >> priority >> burst >> remaining >> arrival >> waiting
            >> first >> completion >> state;
-        view.model.pcbs.emplace(pid, PCB{pid, name.toStdString(), priority, burst,
+        view.processes.emplace(pid, PCB{pid, name.toStdString(), priority, burst,
             remaining, arrival, waiting, first < 0 ? std::nullopt : std::optional<Tick>(first),
             completion < 0 ? std::nullopt : std::optional<Tick>(completion), static_cast<State>(state)});
     }
     in >> count;
-    view.model.segments.clear();
+    view.history.clear();
     for (quint32 i = 0; i < count && in.status() == QDataStream::Ok; ++i) {
         qint64 begin, end;
         qint32 pid;
         in >> begin >> end >> pid;
-        view.model.segments.push_back({begin, end, pid});
+        view.history.push_back({begin, end, pid});
+    }
+    in >> policy;
+    view.replacement_policy = static_cast<ReplacementPolicy>(policy);
+    for (auto& frame : view.frames) {
+        qint32 pid;
+        in >> pid;
+        if (pid != 0) {
+            quint64 page;
+            in >> page;
+            frame.occupant = Frame::Occupant{pid, static_cast<std::size_t>(page)};
+        }
+    }
+    in >> count;
+    if (count > MonitorSnapshot::replacement_limit) return false;
+    for (quint32 i = 0; i < count && in.status() == QDataStream::Ok; ++i) {
+        qint64 tick;
+        qint32 pid;
+        quint64 victim, page, frame;
+        in >> tick >> pid >> victim >> page >> frame >> policy;
+        view.replacements.push_back({tick, pid, {AccessOutcome::Fault, static_cast<std::size_t>(page),
+            static_cast<std::size_t>(frame), static_cast<std::size_t>(victim)},
+            static_cast<ReplacementPolicy>(policy)});
     }
     return in.status() == QDataStream::Ok;
 }
@@ -117,6 +124,10 @@ bool decode(const QByteArray& payload, View& view, bool& show) {
 QColor process_color(int pid) {
     return pid ? QColor::fromHsv((static_cast<qint64>(pid) * 137) % 360, 125, 210)
                : QColor(110, 120, 135);
+}
+
+const char* replacement_name(ReplacementPolicy policy) {
+    return policy == ReplacementPolicy::FIFO ? "FIFO" : "LRU";
 }
 
 QString ticks(const std::optional<Tick>& value, Tick arrival) {
@@ -129,12 +140,12 @@ public:
         setMinimumHeight(125);
         setObjectName("gantt");
     }
-    void set_model(const ViewModel& model) {
-        clock_ = model.clock();
-        history_ = model.history();
+    void set_model(const MonitorSnapshot& snapshot) {
+        clock_ = snapshot.clock;
+        history_ = snapshot.history;
         names_.clear();
         QStringList intervals;
-        for (const auto& [pid, pcb] : model.processes())
+        for (const auto& [pid, pcb] : snapshot.processes)
             names_[pid] = QString::fromStdString(pcb.name);
         names_[0] = "IDLE";
         for (const auto& segment : history_)
@@ -177,9 +188,9 @@ private:
 
 class Dashboard final : public QWidget {
 public:
-    explicit Dashboard(std::function<View()> provider) : provider_(std::move(provider)) {
+    explicit Dashboard(std::function<MonitorSnapshot()> provider) : provider_(std::move(provider)) {
         setWindowTitle("Simulador de Kernel — Monitor de procesos");
-        resize(1150, 680);
+        resize(1150, 790);
         auto* layout = new QVBoxLayout(this);
         auto* title = new QLabel("Monitor del kernel", this);
         auto title_font = title->font();
@@ -207,6 +218,27 @@ public:
         metrics_->setObjectName("metrics");
         metrics_->setWordWrap(true);
         layout->addWidget(metrics_);
+        layout->addWidget(new QLabel("Memoria principal", this));
+        memory_ = new QLabel(this);
+        memory_->setObjectName("memorySummary");
+        memory_->setWordWrap(true);
+        layout->addWidget(memory_);
+        auto* frames = new QHBoxLayout;
+        for (std::size_t i = 0; i < frames_.size(); ++i) {
+            auto* label = new QLabel(this);
+            label->setObjectName(QString("frame%1").arg(i));
+            label->setAlignment(Qt::AlignCenter);
+            label->setContentsMargins(4, 4, 4, 4);
+            label->setAutoFillBackground(true);
+            frames_[i] = label;
+            frames->addWidget(label, 1);
+        }
+        layout->addLayout(frames);
+        layout->addWidget(new QLabel("Últimos reemplazos", this));
+        replacements_ = new QLabel(this);
+        replacements_->setObjectName("replacements");
+        replacements_->setWordWrap(true);
+        layout->addWidget(replacements_);
         layout->addWidget(new QLabel("Historial de CPU · Gantt", this));
         timeline_ = new Timeline(this);
         layout->addWidget(timeline_);
@@ -217,23 +249,25 @@ public:
         refresh();
     }
 private:
-    std::function<View()> provider_;
+    std::function<MonitorSnapshot()> provider_;
     QLabel* summary_;
     QLabel* metrics_;
+    QLabel* memory_;
+    std::array<QLabel*, MMU::frame_count> frames_;
+    QLabel* replacements_;
     QTableWidget* table_;
     Timeline* timeline_;
 
     void refresh() {
         const auto snapshot = provider_();
-        const auto& model = snapshot.model;
         const auto selected = table_->currentRow() >= 0
             ? table_->item(table_->currentRow(), 0)->text() : QString();
         const int scroll = table_->verticalScrollBar()->value();
-        table_->setRowCount(static_cast<int>(model.processes().size()));
+        table_->setRowCount(static_cast<int>(snapshot.processes.size()));
         int row = 0, finished = 0, ready = 0, future = 0;
         long double waiting = 0, turnaround = 0, response = 0;
         QString current = "IDLE / sin proceso asignado";
-        for (const auto& [pid, pcb] : model.processes()) {
+        for (const auto& [pid, pcb] : snapshot.processes) {
             if (pcb.state == State::Running || pcb.state == State::Paused)
                 current = QString("P%1 · %2 · %3").arg(pid).arg(QString::fromStdString(pcb.name))
                           .arg(state_name(pcb.state));
@@ -261,24 +295,52 @@ private:
         }
         table_->verticalScrollBar()->setValue(scroll);
         summary_->setText(QString("Reloj: %1 ticks   |   %2%3   |   Listos: %4   |   Futuros: %5\nCPU: %6   |   %7   |   %8 ms/tick")
-            .arg(model.clock()).arg(model.policy() == Policy::RR ? "RR" : "SRTF")
-            .arg(model.policy() == Policy::RR ? QString(" · quantum %1").arg(model.quantum()) : QString())
+            .arg(snapshot.clock).arg(snapshot.policy == Policy::RR ? "RR" : "SRTF")
+            .arg(snapshot.policy == Policy::RR ? QString(" · quantum %1").arg(snapshot.quantum) : QString())
             .arg(ready).arg(future).arg(current)
             .arg(snapshot.active ? "En marcha" : "Pausado").arg(snapshot.milliseconds));
         const auto average = [finished](long double total) {
             return finished ? QString::number(static_cast<double>(total / finished), 'f', 2) : QString("—");
         };
-        const double usage = model.clock() ? 100.0 * model.busy_ticks() / model.clock() : 0;
+        const double usage = snapshot.clock ? 100.0 * snapshot.busy_ticks / snapshot.clock : 0;
         metrics_->setText(QString("Finalizados: %1 / %2   |   WT promedio: %3   |   TAT promedio: %4   |   RT promedio: %5   |   CPU: %6%")
-            .arg(finished).arg(model.processes().size()).arg(average(waiting))
+            .arg(finished).arg(snapshot.processes.size()).arg(average(waiting))
             .arg(average(turnaround)).arg(average(response)).arg(usage, 0, 'f', 1));
-        timeline_->set_model(model);
+        std::size_t occupied = 0;
+        for (std::size_t i = 0; i < frames_.size(); ++i) {
+            const auto& occupant = snapshot.frames[i].occupant;
+            occupied += occupant.has_value();
+            auto* label = frames_[i];
+            label->setText(QString("Marco %1\n%2").arg(i).arg(occupant
+                ? QString("PID %1 · Pág %2").arg(occupant->pid).arg(occupant->page)
+                : QString("FREE")));
+            auto palette = label->palette();
+            palette.setColor(QPalette::Window, process_color(occupant ? occupant->pid : 0));
+            palette.setColor(QPalette::WindowText, occupant ? QColor("#18202c") : QColor(Qt::white));
+            label->setPalette(palette);
+        }
+        memory_->setText(QString("RAM: %1 KB · Marco: %2 KB · Política activa: %3 · Cuota: %4 marcos por proceso"
+                                 " · Ocupación: %5 / %6 (%7%)")
+            .arg(MMU::ram_kb).arg(MMU::page_kb).arg(replacement_name(snapshot.replacement_policy))
+            .arg(MMU::max_frames_per_process).arg(occupied).arg(frames_.size())
+            .arg(100.0 * occupied / frames_.size(), 0, 'f', 2));
+        QStringList replacements;
+        for (const auto& event : snapshot.replacements)
+            replacements << QString("Tick %1 · PID %2 · Pág %3 → %4 · Marco %5 · %6")
+                .arg(event.tick).arg(event.pid).arg(*event.access.victim_page)
+                .arg(event.access.page).arg(*event.access.frame).arg(replacement_name(event.policy));
+        replacements_->setText(replacements.isEmpty() ? QString("Sin reemplazos todavía") : replacements.join('\n'));
+        timeline_->set_model(snapshot);
     }
 };
 }
 
 std::unique_ptr<QWidget> create_gui_window(Runtime& runtime) {
-    return std::make_unique<Dashboard>([&runtime] { return make_view(runtime.monitor_snapshot()); });
+    return create_gui_window([&runtime] { return runtime.monitor_snapshot(); });
+}
+
+std::unique_ptr<QWidget> create_gui_window(std::function<MonitorSnapshot()> provider) {
+    return std::make_unique<Dashboard>(std::move(provider));
 }
 
 void request_gui() {
@@ -389,7 +451,7 @@ void gui_event_loop(Runtime& runtime, const std::atomic<bool>& cli_finished, con
             if (monitor.pid >= 0) {
                 const auto now = std::chrono::steady_clock::now();
                 if (monitor.pending.isEmpty() && (show || now >= next_update)) {
-                    monitor.pending = encode(make_view(runtime.monitor_snapshot()), show);
+                    monitor.pending = encode(runtime.monitor_snapshot(), show);
                     show = false;
                     next_update = now + std::chrono::milliseconds(100);
                 }
@@ -416,7 +478,7 @@ int gui_monitor_main() {
         char* argv[] = {name, nullptr};
         QApplication app(argc, argv);
         app.setQuitOnLastWindowClosed(false);
-        View latest;
+        MonitorSnapshot latest;
         Dashboard window([&] { return latest; });
         QByteArray buffer;
         QTimer receiver;
@@ -435,7 +497,7 @@ int gui_monitor_main() {
                 if (size > 64 * 1024 * 1024) { app.quit(); return; }
                 if (buffer.size() - 4 < static_cast<qsizetype>(size)) break;
                 bool show = false;
-                View next;
+                MonitorSnapshot next;
                 if (!decode(buffer.mid(4, size), next, show)) { app.quit(); return; }
                 buffer.remove(0, size + 4);
                 latest = std::move(next);
