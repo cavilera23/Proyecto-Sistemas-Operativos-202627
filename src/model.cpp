@@ -138,6 +138,7 @@ void Model::step() {
         // El despacho ya comprobó la elegibilidad bajo el mismo mutex.
         if (access.outcome == AccessOutcome::Deferred)
             throw std::logic_error("El proceso despachado no tiene acceso a RAM.");
+        memory_events_.push_back({clock_ + 1, pcb.pid, access, mmu_.replacement_policy()});
         if (!pcb.first_run) pcb.first_run = clock_;
         --pcb.remaining;
         ++busy_;

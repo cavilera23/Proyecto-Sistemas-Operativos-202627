@@ -42,6 +42,13 @@ struct Segment {
     int pid; // 0 identifica IDLE.
 };
 
+struct MemoryEvent {
+    Tick tick;
+    int pid;
+    AccessResult access;
+    ReplacementPolicy policy;
+};
+
 class Model {
 public:
     int create(const std::string& name, Tick burst, std::int64_t size_kb, int priority = 3);
@@ -59,6 +66,7 @@ public:
     const MMU& mmu() const { return mmu_; }
     const std::map<int, PCB>& processes() const { return processes_; }
     const std::vector<Segment>& history() const { return history_; }
+    const std::vector<MemoryEvent>& memory_events() const { return memory_events_; }
 
 private:
     std::map<int, PCB> processes_;
@@ -66,6 +74,7 @@ private:
     std::deque<int> ready_;
     std::optional<int> current_;
     std::vector<Segment> history_;
+    std::vector<MemoryEvent> memory_events_;
     std::int64_t next_pid_ = 1;
     Tick clock_ = 0;
     Tick busy_ = 0;
