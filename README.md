@@ -1,65 +1,109 @@
 ## Compilar y ejecutar
 
-Requiere `g++` con C++23, Make y pthread;
-La GUI requiere Qt 6 o Qt 5 Widgets y `pkg-config`.
+Requiere `g++` con C++23, Make y pthread. La GUI requiere Qt 6 o Qt 5 Widgets y
+`pkg-config`.
 
 ```sh
 make
 ./build/simulator
 ```
 
-Qt se detecta automáticamente. `make GUI=1` exige GUI; `make GUI=0` compila
-solo consola. El sistema inicia pausado, con RR, quantum 2 y 1000 ms/tick.
+- `make` o `make GUI=auto` habilita la GUI si detecta Qt Widgets.
+- `make GUI=1` exige Qt Widgets.
+- `make GUI=0` compila solo la consola.
+
+El simulador inicia pausado, con Round Robin (quantum 2), reemplazo FIFO y
+1000 ms/tick. La RAM simulada tiene 64 KB, distribuidos en ocho marcos de 8 KB,
+con una cuota máxima de tres marcos por proceso. Usa paginación bajo demanda y
+reemplazo local FIFO o LRU. Al finalizar un proceso se liberan sus marcos.
 
 ## Comandos
 
 | Comando | Función |
 |---|---|
-| `create <nombre> <burst> [prioridad]` | Nombre sin espacios, burst positivo, prioridad 1–5 (defecto 3). |
-| `load <archivo>` | Carga CSV validado; un error rechaza todo el lote sin consumir PID. |
-| `ps` / `pcb <PID>` | Consulta procesos y PCB. |
-| `set_sched RR [quantum]` / `set_sched SRTF` | Cambia la política; quantum positivo, defecto 2. |
-| `set_speed <ms>` | Retardo por tick entre 50 y 5000 ms. |
+| `create <nombre> <burst> <tam_kb> [prioridad]` | Crea un proceso con nombre sin espacios, ráfaga y tamaño en KB enteros positivos, y prioridad 1–5 (defecto 3). |
+| `load <archivo>` | Valida y carga el lote CSV completo. Un error rechaza todo el lote sin consumir PID. |
+| `ps` / `pcb <PID>` | Lista procesos o muestra su PCB. El PID debe ser un entero positivo existente. |
+| `set_sched RR [quantum]` / `set_sched SRTF` | Cambia el planificador. RR admite quantum entero positivo (defecto 2). |
+| `set_repl FIFO` / `set_repl LRU` | Cambia la política de reemplazo. Solo admite los identificadores exactos `FIFO` y `LRU`. |
+| `set_speed <ms>` | Retardo entero por tick entre 50 y 5000 ms. |
 | `start` / `pause` | Reanuda o congela el reloj. |
-| `gantt` / `stats` | Historial de CPU y métricas. |
+| `mem` | Muestra los marcos libres u ocupados, el PID y la página residente, la política, la cuota y la ocupación de RAM. |
+| `pagetable <PID>` | Muestra la tabla de páginas, el bit de presencia, los ticks de carga y último acceso y la secuencia de referencias. El PID debe ser un entero positivo existente. |
+| `pagefaults` | Muestra la traza de aciertos, fallos y reemplazos, con marco, víctima y política cuando corresponde, y sus totales y porcentajes. |
+| `gantt` / `stats` | Muestra el historial de CPU o las métricas de planificación. |
 | `gui` | Abre o vuelve a mostrar el monitor. |
-| `help` / `exit` | Ayuda o cierre limpio; EOF también cierra. |
+| `help` / `exit` | Muestra la ayuda o cierra la simulación. EOF también cierra. |
 
-## Ejemplo batch
+`mem` y `pagefaults` no admiten argumentos. El historial de memoria sigue
+disponible al finalizar los procesos.
+
+## Escenarios oficiales
+
+FIFO/RR
 
 ```text
-set_sched SRTF
-load tests/workload_test.txt
-gui
+set_sched RR 2
+set_repl FIFO
+create Proc_A 5 32 1
+create Proc_B 3 16 2
 start
 ```
 
-`gui` puede omitirse. Tras finalizar los procesos, usa `pause`, `gantt` y `stats`.
-Si el motor sigue activo después, registra IDLE.
+LRU/SRTF, desde una sesión nueva
 
-CSV: `nombre, burst, prioridad, arrival`. Admite líneas vacías, comentarios con
-`#` al inicio y espacios alrededor de campos. Arrival es un tick absoluto no
-negativo, nunca anterior al reloj al confirmar la carga.
+```text
+set_sched SRTF
+set_repl LRU
+load tests/prueba_mem.txt
+start
+```
+
+El [lote oficial](tests/prueba_mem.txt) usa el formato
+`NOMBRE,BURST_TIME,PRIORIDAD,ARRIVAL_TIME,TAM_KB`. Se requieren cinco campos por
+fila. Se omiten las líneas vacías y los comentarios con `#` al inicio, y se
+recortan los espacios alrededor de cada campo. Se validan el nombre, la ráfaga,
+la prioridad y el tamaño con las mismas reglas de `create`. La llegada es un
+tick absoluto entero no negativo y no puede ser anterior al reloj al confirmar
+la carga. El lote se confirma únicamente si todas las filas son válidas.
+
+Usa `mem` y `pagetable <PID>` antes de iniciar para ver el estado inicial.
+Durante la ejecución, `pause` congela el estado para consultar la RAM, las tablas
+y la traza con `pagefaults`. Ejecuta `gui` si quieres seguir esos cambios en
+el monitor y `start` para reanudar. Al terminar, usa `mem` para comprobar la
+liberación de marcos, `pagefaults` para consultar la traza y `gantt` y `stats`
+para revisar la planificación. Si el motor sigue activo después, registra IDLE.
+Las referencias aleatorias pueden producir distintos conteos de aciertos, fallos
+y reemplazos.
 
 ## GUI
 
-Muestra procesos, tiempos del PCB, política, reloj, pausa, velocidad, métricas
-y Gantt; se actualiza cada 100 ms.
-La consola sigue operativa; cerrar la ventana mantiene la simulación y `gui`
+Muestra procesos, tiempos del PCB, política de planificación, reloj, pausa,
+velocidad, métricas y Gantt. La sección de memoria muestra los ocho marcos,
+el PID y la página residente con el mismo color del Gantt, la política activa,
+la cuota, la ocupación de RAM y los ocho reemplazos más recientes. Se
+actualiza cada 100 ms.
+
+La consola sigue operativa. Cerrar la ventana mantiene la simulación y `gui`
 la reabre. `exit` cierra ambos.
 
 ## Modelo y estructura
 
-`src/model.*` contiene PCB y planificación; `runtime.*`, motor y sincronización;
-`cli.*`, comandos; `gui.*`, monitor y comunicación; `main.cpp`, arranque y cierre.
-`tests/` contiene las pruebas y el workload del enunciado.
+`src/model.*` contiene PCB y planificación, `src/runtime.*` el motor y la
+sincronización, `src/cli.*` los comandos, `src/gui.*` el monitor y su comunicación,
+y `src/main.cpp` el arranque y cierre. `src/mmu.hpp` y `src/mmu.cpp` definen la RAM,
+las tablas de páginas, los accesos y el reemplazo. `tests/` contiene las pruebas
+y las cargas por lotes.
+
+[Informe técnico de Fase II](docs/Informe%20Proyecto%20Fase%20II.pdf)
 
 ## Pruebas
 
 ```sh
-make test       # Motor, fronteras de tick, batch, métricas, CLI y concurrencia
-make gui-test   # Monitor offscreen, reapertura, cierre y fallo de Qt
-make sanitize   # AddressSanitizer y UndefinedBehaviorSanitizer
+make test       # CPU, MMU, FIFO/LRU, saturación, CLI, batch y concurrencia
+make sanitize   # Suite C++ con AddressSanitizer y UndefinedBehaviorSanitizer
+make gui-test   # RAM y reemplazos en Qt offscreen, reapertura y regresiones
 ```
 
-La prueba gráfica guarda `build/gui-preview.png`.
+`make gui-test` requiere Qt Widgets y guarda `build/gui-preview.png`. Las suites
+también comprueban que la CLI y el motor siguen disponibles ante un fallo de Qt.
