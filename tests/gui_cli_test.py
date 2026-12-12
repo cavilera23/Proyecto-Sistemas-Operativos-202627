@@ -1,7 +1,22 @@
 import os
+import select
 import subprocess
 import sys
 import time
+
+def wait_for_output(pipe, marker, poll=None):
+    output = bytearray()
+    deadline = time.monotonic() + 4
+    while marker not in output:
+        assert time.monotonic() < deadline, output.decode(errors="replace")
+        if poll:
+            poll()
+        if select.select([pipe], [], [], 0.05)[0]:
+            chunk = os.read(pipe.fileno(), 65536)
+            assert chunk, output.decode(errors="replace")
+            output.extend(chunk)
+    return output.decode()
+
 
 binary = sys.argv[1]
 environment = dict(os.environ, QT_QPA_PLATFORM="offscreen")
@@ -11,9 +26,14 @@ for finish in ("exit\n", ""):
     try:
         process.stdin.write("gui extra\ncreate A 40 8\nmem\nset_speed 50\ngui\nstart\n")
         process.stdin.flush()
-        time.sleep(0.25)  # Keep stdin open while Qt initializes and processes events.
+        def request_memory():
+            process.stdin.write("mem\n")
+            process.stdin.flush()
+
+        running_output = wait_for_output(process.stdout, b"1 / 8 (12.50%)", request_memory)
         assert process.poll() is None, "GUI termino la CLI prematuramente"
         output, errors = process.communicate("pause\nset_repl LRU\ngui\nmem\npagetable 1\nps\n" + finish, timeout=5)
+        output = running_output + output
         assert process.returncode == 0, (output, errors)
         assert output.count("Apertura del monitor grafico solicitada.") == 2, output
         assert output.count("[ERROR") == 1 and "ERROR GUI" not in errors, (output, errors)
@@ -39,12 +59,12 @@ process = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PI
 try:
     process.stdin.write("gui\ncreate A 20 8\nset_speed 50\nstart\n")
     process.stdin.flush()
-    time.sleep(0.4)
+    startup_errors = wait_for_output(process.stderr, b"[ERROR GUI]")
     assert process.poll() is None, "Fallo de Qt termino la consola"
     output, errors = process.communicate("pause\ncreate Sigue 1 8\nps\nexit\n", timeout=5)
     assert process.returncode == 0, (output, errors)
     assert "PID: 2" in output and "Sigue" in output, output
-    assert "[ERROR GUI]" in errors, errors
+    assert "[ERROR GUI]" in startup_errors + errors, startup_errors + errors
 finally:
     if process.poll() is None:
         process.kill()
