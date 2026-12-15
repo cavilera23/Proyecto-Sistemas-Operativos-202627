@@ -17,4 +17,4 @@ int gui_monitor_main();
 std::unique_ptr<QWidget> create_gui_window(Runtime& runtime);
 std::unique_ptr<QWidget> create_gui_window(std::function<MonitorSnapshot()> provider);
 #endif
-} // namespace sim
+}

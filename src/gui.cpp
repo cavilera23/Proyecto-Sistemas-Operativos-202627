@@ -306,6 +306,11 @@ private:
         metrics_->setText(QString("Finalizados: %1 / %2   |   WT promedio: %3   |   TAT promedio: %4   |   RT promedio: %5   |   CPU: %6%")
             .arg(finished).arg(snapshot.processes.size()).arg(average(waiting))
             .arg(average(turnaround)).arg(average(response)).arg(usage, 0, 'f', 1));
+        refresh_memory(snapshot);
+        timeline_->set_model(snapshot);
+    }
+
+    void refresh_memory(const MonitorSnapshot& snapshot) {
         std::size_t occupied = 0;
         for (std::size_t i = 0; i < frames_.size(); ++i) {
             const auto& occupant = snapshot.frames[i].occupant;
@@ -330,7 +335,6 @@ private:
                 .arg(event.tick).arg(event.pid).arg(*event.access.victim_page)
                 .arg(event.access.page).arg(*event.access.frame).arg(replacement_name(event.policy));
         replacements_->setText(replacements.isEmpty() ? QString("Sin reemplazos todavía") : replacements.join('\n'));
-        timeline_->set_model(snapshot);
     }
 };
 }
@@ -511,7 +515,7 @@ int gui_monitor_main() {
         return 1;
     }
 }
-} // namespace sim
+}
 #else
 namespace sim {
 void request_gui() {
@@ -521,5 +525,5 @@ int gui_monitor_main() { return 1; }
 void gui_event_loop(Runtime&, const std::atomic<bool>& cli_finished, const char*) {
     while (!cli_finished.load()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
 }
-} // namespace sim
+}
 #endif

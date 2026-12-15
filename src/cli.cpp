@@ -258,6 +258,11 @@ bool execute_command(const std::string& line, Runtime& runtime, std::ostream& ou
         for (std::string word; input >> word;) args.push_back(word);
         if (args.empty()) return true;
         const auto& command = args.front();
+        const auto matches_no_arg_command = [&](const char* name) {
+            if (command != name) return false;
+            count(args, 1, 1, name);
+            return true;
+        };
         constexpr Tick max_tick = INT64_MAX;
         if (command == "create") {
             count(args, 4, 5, "create <nombre> <burst> <tam_kb> [prioridad]");
@@ -266,22 +271,21 @@ bool execute_command(const std::string& line, Runtime& runtime, std::ostream& ou
             const int priority = args.size() == 5 ? static_cast<int>(number(args[4], 1, 5)) : 3;
             const int pid = runtime.create(args[1], burst, size_kb, priority);
             out << "Proceso creado. PID: " << pid << '\n';
-        } else if (command == "pcb") {
-            count(args, 2, 2, "pcb <PID>");
+        } else if (command == "pcb" || command == "pagetable") {
+            const bool is_pcb = command == "pcb";
+            count(args, 2, 2, is_pcb ? "pcb <PID>" : "pagetable <PID>");
             const int pid = static_cast<int>(number(args[1], 1, INT32_MAX));
             const auto model = runtime.snapshot();
-            const auto found = model.processes().find(pid);
-            if (found == model.processes().end())
-                throw std::invalid_argument("[ERROR DE PARAMETRO]: El PID no existe.");
-            show_pcb(found->second, out);
-        } else if (command == "pagetable") {
-            count(args, 2, 2, "pagetable <PID>");
-            const int pid = static_cast<int>(number(args[1], 1, INT32_MAX));
-            const auto model = runtime.snapshot();
-            const auto* table = model.mmu().page_table(pid);
-            if (!table)
-                throw std::invalid_argument("[ERROR DE PARAMETRO]: El PID no existe.");
-            show_pagetable(pid, *table, out);
+            constexpr auto missing_pid = "[ERROR DE PARAMETRO]: El PID no existe.";
+            if (is_pcb) {
+                const auto found = model.processes().find(pid);
+                if (found == model.processes().end()) throw std::invalid_argument(missing_pid);
+                show_pcb(found->second, out);
+            } else {
+                const auto* table = model.mmu().page_table(pid);
+                if (!table) throw std::invalid_argument(missing_pid);
+                show_pagetable(pid, *table, out);
+            }
         } else if (command == "set_sched") {
             count(args, 2, 3, "set_sched RR [quantum] | set_sched SRTF");
             if (args[1] != "RR" && args[1] != "SRTF")
@@ -307,26 +311,36 @@ bool execute_command(const std::string& line, Runtime& runtime, std::ostream& ou
             const auto entries = read_workload(args[1]);
             const auto loaded = runtime.load(entries);
             out << "Procesos cargados: " << loaded << '\n';
-        } else if (command == "ps" || command == "gantt" || command == "stats" || command == "mem" ||
-                   command == "pagefaults" || command == "start" || command == "pause" ||
-                   command == "gui" || command == "help" || command == "exit") {
-            count(args, 1, 1, command.c_str());
-            if (command == "ps") show_processes(runtime.snapshot(), out);
-            else if (command == "gantt") show_gantt(runtime.snapshot(), out);
-            else if (command == "stats") show_stats(runtime.snapshot(), out);
-            else if (command == "mem") show_memory(runtime.snapshot().mmu(), out);
-            else if (command == "pagefaults") show_pagefaults(runtime.snapshot(), out);
-            else if (command == "start") { runtime.start(); out << "Simulacion iniciada.\n"; }
-            else if (command == "pause") { runtime.pause(); out << "Simulacion pausada.\n"; }
-            else if (command == "gui") { request_gui(); out << "Apertura del monitor grafico solicitada.\n"; }
-            else if (command == "help") help(out);
-            else { runtime.shutdown(); return false; }
+        } else if (matches_no_arg_command("ps")) {
+            show_processes(runtime.snapshot(), out);
+        } else if (matches_no_arg_command("gantt")) {
+            show_gantt(runtime.snapshot(), out);
+        } else if (matches_no_arg_command("stats")) {
+            show_stats(runtime.snapshot(), out);
+        } else if (matches_no_arg_command("mem")) {
+            show_memory(runtime.snapshot().mmu(), out);
+        } else if (matches_no_arg_command("pagefaults")) {
+            show_pagefaults(runtime.snapshot(), out);
+        } else if (matches_no_arg_command("start")) {
+            runtime.start();
+            out << "Simulacion iniciada.\n";
+        } else if (matches_no_arg_command("pause")) {
+            runtime.pause();
+            out << "Simulacion pausada.\n";
+        } else if (matches_no_arg_command("gui")) {
+            request_gui();
+            out << "Apertura del monitor grafico solicitada.\n";
+        } else if (matches_no_arg_command("help")) {
+            help(out);
+        } else if (matches_no_arg_command("exit")) {
+            runtime.shutdown();
+            return false;
         } else {
             out << "[ERROR DE COMANDO]: Comando desconocido. Consulte help.\n";
         }
     } catch (const std::exception& ex) {
         const std::string message = ex.what();
-        if (message.rfind("[ERROR", 0) != 0) out << "[ERROR]: ";
+        if (!message.starts_with("[ERROR")) out << "[ERROR]: ";
         out << message << '\n';
     }
     return true;
@@ -349,4 +363,4 @@ void* cli_entry(void* context) {
     shell.finished.store(true);
     return nullptr;
 }
-} // namespace sim
+}

@@ -86,4 +86,4 @@ private:
     void dispatch();
     void admit_arrivals();
 };
-} // namespace sim
+}

@@ -101,7 +101,6 @@ void Model::dispatch() {
     if (!current_ || policy_ == Policy::SRTF) {
         auto best = ready_.end();
         for (auto candidate = ready_.begin(); candidate != ready_.end(); ++candidate) {
-            // Los procesos aplazados conservan su posición en READY.
             if (!mmu_.can_access(*candidate)) continue;
             if (policy_ == Policy::RR) {
                 best = candidate;
@@ -133,9 +132,8 @@ void Model::step() {
     for (int pid : ready_) ++processes_.at(pid).waiting;
     if (current_) {
         auto& pcb = processes_.at(*current_);
-        // El acceso del intervalo [clock_, clock_ + 1) se muestra como tick clock_ + 1.
+        // Registra el acceso en el tick siguiente.
         const auto access = mmu_.access(pcb.pid, pcb.burst - pcb.remaining, clock_ + 1);
-        // El despacho ya comprobó la elegibilidad bajo el mismo mutex.
         if (access.outcome == AccessOutcome::Deferred)
             throw std::logic_error("El proceso despachado no tiene acceso a RAM.");
         memory_events_.push_back({clock_ + 1, pcb.pid, access, mmu_.replacement_policy()});
@@ -167,4 +165,4 @@ void Model::step() {
     }
     dispatch();
 }
-} // namespace sim
+}

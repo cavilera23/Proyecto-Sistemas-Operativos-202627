@@ -1,4 +1,3 @@
-"""End-to-end checks against the executable, including EOF and strict exit syntax."""
 import subprocess
 import sys
 
@@ -22,7 +21,6 @@ for commands in ["", "start\n", "set_speed 5000\nstart\n", "pause\n"]:
     assert result.returncode == 0, result.stderr
 print("OK: CLI real, validacion, exit y EOF")
 
-# Real CSV parser: failures are atomic, including the valid rows before an error.
 import tempfile
 from pathlib import Path
 import time
@@ -51,7 +49,6 @@ with tempfile.TemporaryDirectory() as directory:
                                stderr=subprocess.PIPE, text=True)
     process.stdin.write(f"set_sched SRTF\nload {workload}\nset_speed 50\nstart\n")
     process.stdin.flush()
-    # Wait for observed completion instead of assuming host scheduling latency.
     import select
     import os
     output = b""

@@ -261,7 +261,7 @@ void model_memory() {
             "TERMINATED no libero todos y solo sus marcos");
     require(model.mmu().page_table(1)->references.size() == 4, "Se perdio la tabla finalizada");
     model.step();
-    model.step(); // IDLE
+    model.step();
     require(model.clock() == 8 && model.busy_ticks() == 7 && !page_b.present() &&
             !model.mmu().frames()[1].occupant && model.history().back().pid == 0,
             "Liberacion final o IDLE incorrectos");
@@ -285,7 +285,6 @@ void model_memory_saturation(sim::Policy policy) {
     sim::Model model;
     model.set_policy(policy, 1);
     for (int i = 0; i < 8; ++i) {
-        // Bajo SRTF, cada llegada desapropia a la anterior y conserva sus marcos.
         model.create("Residente", policy == sim::Policy::RR ? 2 : 20 - 2 * i, 8);
         if (policy == sim::Policy::SRTF) model.step();
     }
@@ -784,8 +783,7 @@ void memory_queries() {
     const auto& references = finished.mmu().page_table(3)->references;
     const auto& events = finished.memory_events();
     require(events.size() == 50 && finished.busy_ticks() == 50, "El historial incluyo ticks IDLE");
-    // La MMU se prueba con victimas conocidas en mmu_replacement. Aqui se reproduce
-    // la secuencia real para comprobar que el motor conserva todos sus resultados.
+    // Reproduce los accesos para validar el historial.
     sim::MMU expected;
     expected.register_process(3, 512, 37, references);
     std::size_t hits = 11, faults = 2, replacements = 0;

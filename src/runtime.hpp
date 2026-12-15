@@ -54,4 +54,4 @@ private:
     static void* entry(void* context);
     void run();
 };
-} // namespace sim
+}

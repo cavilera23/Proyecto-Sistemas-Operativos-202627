@@ -15,4 +15,4 @@ struct Shell {
     int status = 0;
 };
 void* cli_entry(void* context);
-} // namespace sim
+}

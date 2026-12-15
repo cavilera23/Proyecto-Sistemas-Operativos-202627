@@ -5,7 +5,6 @@ LDFLAGS := -pthread
 COMMON := src/model.cpp src/runtime.cpp src/cli.cpp src/gui.cpp src/mmu.cpp
 HEADERS := $(wildcard src/*.hpp)
 
-# GUI=auto habilita Qt Widgets cuando esta instalado; GUI=0 es solo consola
 GUI ?= auto
 QT_PACKAGE := $(shell pkg-config --exists Qt6Widgets 2>/dev/null && echo Qt6Widgets || (pkg-config --exists Qt5Widgets 2>/dev/null && echo Qt5Widgets))
 ifneq ($(GUI),0)

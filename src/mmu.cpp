@@ -12,7 +12,7 @@ void MMU::register_process(int pid, std::int64_t size_kb, std::int64_t burst,
     if (burst <= 0) throw std::invalid_argument("La rafaga debe ser positiva.");
     if (tables_.contains(pid)) throw std::invalid_argument("El PID ya tiene tabla de paginas.");
 
-    // Redondear hacia arriba sin sumar al tamaño, que puede estar cerca del máximo.
+    // Redondea sin desbordamiento.
     const auto page_count = size_kb / page_kb + (size_kb % page_kb != 0);
     PageTable table{size_kb, {}, {}};
     if (std::cmp_greater(page_count, table.pages.max_size()) ||
@@ -64,7 +64,7 @@ AccessResult MMU::access(int pid, std::int64_t reference_index, std::int64_t tic
             const auto& resident = table.pages[occupant->page];
             const auto age = policy_ == ReplacementPolicy::FIFO
                 ? *resident.load_tick : *resident.last_access_tick;
-            // El orden ascendente conserva el marco de menor índice si hay empate.
+            // Desempate por menor índice.
             if (!victim_frame || age < oldest_tick) {
                 victim_frame = index;
                 oldest_tick = age;
@@ -75,8 +75,7 @@ AccessResult MMU::access(int pid, std::int64_t reference_index, std::int64_t tic
     auto frame = free_frame;
     std::optional<std::size_t> victim_page;
     if (resident_count == max_frames_per_process || !free_frame) {
-        // El enunciado omite la RAM llena bajo la cuota. Se reemplaza localmente
-        // si hay un marco propio. Sin marcos propios, el motor deberá reintentar.
+        // Con RAM llena, reemplaza localmente o aplaza.
         if (!victim_frame)
             return {AccessOutcome::Deferred, page, std::nullopt, std::nullopt};
         frame = victim_frame;
@@ -109,4 +108,4 @@ const PageTable* MMU::page_table(int pid) const {
     const auto found = tables_.find(pid);
     return found == tables_.end() ? nullptr : &found->second;
 }
-} // namespace sim
+}

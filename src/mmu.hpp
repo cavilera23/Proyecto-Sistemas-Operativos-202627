@@ -50,7 +50,6 @@ public:
     static constexpr std::size_t frame_count = ram_kb / page_kb;
     static constexpr std::size_t max_frames_per_process = 3;
 
-    // Una secuencia explícita permite probar el modelo sin depender del azar.
     void register_process(int pid, std::int64_t size_kb, std::int64_t burst,
                           std::optional<std::span<const std::size_t>> references = std::nullopt);
     AccessResult access(int pid, std::int64_t reference_index, std::int64_t tick);
@@ -67,4 +66,4 @@ private:
     ReplacementPolicy policy_ = ReplacementPolicy::FIFO;
     std::mt19937 random_{std::random_device{}()};
 };
-} // namespace sim
+}
