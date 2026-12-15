@@ -107,3 +107,8 @@ make gui-test   # RAM y reemplazos en Qt offscreen, reapertura y regresiones
 
 `make gui-test` requiere Qt Widgets y guarda `build/gui-preview.png`. Las suites
 también comprueban que la CLI y el motor siguen disponibles ante un fallo de Qt.
+
+<details>
+  <summary>meow</summary>
+  <img src="https://imgs.search.brave.com/ceR2BWyrbgfQnTIT_Hu5hFiiDICWfw4-ckawuJml1aU/rs:fit:860:0:0:0/g:ce/aHR0cHM6Ly9wcmV2/aWV3LnJlZGQuaXQv/aW0tYmVpbmctaG9w/ZWZ1bC1oZXJlLWlz/LXRoaXMtYWktc25v/dy1sZW9wYXJkLXBo/b3RvLXNhdy1pdC12/MC1wNGt3bmRmMTJw/eWgxLnBuZz93aWR0/aD05NTkmZm9ybWF0/PXBuZyZhdXRvPXdl/YnAmcz04MjQyZDY4/OWFhNTA4ZmFjY2Rh/YzZlYzEwMjQwY2Fl/YzAxNTZlZmJm" width="100%" alt="meow">
+</details>
